@@ -1,7 +1,5 @@
 //! Edits staged pictures in source pixels, using the core renderer for marks.
 
-use std::sync::Arc;
-
 use cosmic::{
     Theme,
     iced::{
@@ -24,8 +22,6 @@ use crate::{
     look, menu,
     model::{Element, Message, Model, Task, edit, toggle},
 };
-
-const FRAME: &str = "picture-editor.preview";
 
 fn change(
     name: &'static str,
@@ -116,7 +112,7 @@ pub fn view(model: &Model) -> Option<Element<'_>> {
                 crop: picture.crop,
                 turns: picture.turns,
                 tool: brush.tool,
-                image: model.frames.get(FRAME).map(|frame| frame.handle.clone()),
+                image: model.editor_preview.clone(),
             })
             .width(Length::Fill)
             .height(Length::Fill),
@@ -492,7 +488,7 @@ pub(crate) type Rendered = (u64, PictureOrigin);
 pub fn settle(model: &mut Model) -> Task {
     let Some(picture) = &model.app.picture_edit else {
         model.rendered = None;
-        model.frames.remove(FRAME);
+        model.editor_preview = None;
         return Task::none();
     };
     if picture.wants_blocks(model.app.picture_brush.tool) {
@@ -524,14 +520,14 @@ pub fn settle(model: &mut Model) -> Task {
                     && model.rendered.as_ref() == Some(&rendered)
                     && let Some(image) = &image
                 {
-                    model.keep_frame(FRAME, image);
+                    model.editor_preview = Some(image.clone());
                 }
             }))
         },
     )
 }
 
-fn render(origin: &PictureOrigin) -> Option<Arc<cosmiczap_core::ColorImage>> {
+fn render(origin: &PictureOrigin) -> Option<w::image::Handle> {
     let edited = match &origin.source {
         PictureSource::File(path) => picture_edit::edit(
             &match &origin.file {
@@ -556,10 +552,9 @@ fn render(origin: &PictureOrigin) -> Option<Arc<cosmiczap_core::ColorImage>> {
         .ok()?
         .thumbnail(1200, 1200)
         .into_rgba8();
-    Some(Arc::new(
-        cosmiczap_core::ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        ),
+    Some(w::image::Handle::from_rgba(
+        image.width(),
+        image.height(),
+        image.into_raw(),
     ))
 }

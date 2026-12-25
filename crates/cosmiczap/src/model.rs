@@ -92,8 +92,9 @@ pub struct Model {
     /// The core's clocks and focus requests. Never painted.
     pub host: Host,
     pub wake: UnboundedSender<Duration>,
-    pub animations: crate::views::message::Animations,
+    pub(crate) animations: crate::views::message::Animations,
     pub picker_animation: Option<crate::views::picker::Animation>,
+    pub editor_preview: Option<widget::image::Handle>,
     pub rendered: Option<crate::views::picture_editor::Rendered>,
     pub size: Size,
     pub focused: bool,
@@ -150,6 +151,7 @@ impl Model {
             wake,
             animations: Default::default(),
             picker_animation: None,
+            editor_preview: None,
             rendered: None,
             size: Size::new(1100.0, 760.0),
             focused: true,
@@ -250,6 +252,7 @@ impl Model {
     pub fn reset_media(&mut self) {
         self.animations = Default::default();
         self.picker_animation = None;
+        self.editor_preview = None;
         self.rendered = None;
         self.frames.clear();
     }
