@@ -61,7 +61,12 @@ fn meta(model: &Model, community: &CommunityInfo, overview: bool) -> String {
 }
 
 pub(super) fn settle(model: &mut Model) -> Task {
-    if model.app.page != Page::Communities || model.app.current_chat().is_none() {
+    let app = &model.app;
+    if app
+        .current_chat()
+        .and_then(|chat| app.community_of_chat(chat))
+        .is_none()
+    {
         model.open.remove(SWITCHER);
     }
     if model.app.page != Page::Communities || !model.app.focus_search {
@@ -83,13 +88,6 @@ pub fn list(model: &Model) -> Element<'_> {
             Message::Do(Action::RefreshCommunities),
         ),
     ])
-    .push_maybe(
-        model
-            .app
-            .current_chat()
-            .and_then(|chat| model.app.community_of_chat(chat))
-            .map(|community| switcher(model, community)),
-    )
     .align_y(Alignment::Center);
     let search = widget::search_input(
         model.tr("Search communities or groups"),
@@ -108,12 +106,13 @@ pub fn list(model: &Model) -> Element<'_> {
         .into()
 }
 
-/// Keep subgroup navigation reachable from the sidebar when the shared
-/// conversation header owns the main pane.
-fn switcher<'a>(model: &'a Model, community: &CommunityInfo) -> Element<'a> {
+/// The chat header's button that lists the other groups of the community.
+pub(super) fn switcher<'a>(model: &'a Model, community: &CommunityInfo) -> Element<'a> {
     let trigger = look::icon_button(
         "system-users-symbolic",
-        model.tr("Community"),
+        model
+            .tr("Community: {name}")
+            .replace("{name}", &community.name),
         toggle(SWITCHER),
     );
     menu::button(model, SWITCHER, trigger, || {
@@ -137,10 +136,10 @@ fn switcher<'a>(model: &'a Model, community: &CommunityInfo) -> Element<'a> {
                     } else {
                         group.name.clone()
                     };
-                    let label = if chat(model, &group.id).is_none() {
-                        format!("{title} ({})", model.tr("Join"))
-                    } else {
-                        title
+                    let label = match chat(model, &group.id) {
+                        None => format!("{title} ({})", model.tr("Join")),
+                        Some(chat) if chat.unread > 0 => format!("{title} · {}", chat.unread),
+                        Some(_) => title,
                     };
                     if model.app.joining_subgroups.contains(&group.id) {
                         menu::disabled(

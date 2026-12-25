@@ -6,7 +6,7 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cosmic::iced::core::widget::Operation;
 use cosmic::iced::core::widget::operation::{Outcome, Scrollable, scrollable::AbsoluteOffset};
@@ -32,6 +32,8 @@ const WINDOW: usize = 80;
 const MORE: usize = 60;
 /// This close to the end counts as being at the end.
 const END: f32 = 24.0;
+/// How long the date over the messages stays after they stop moving.
+const DATE_HOLD: Duration = Duration::from_secs(1);
 const PIN: &str = "pin-shown";
 
 /// How much of the open chat is drawn, and where the reader is in it.
@@ -52,6 +54,10 @@ pub struct Transcript {
     seek: Option<Seek>,
     /// What older history was last asked for, so it is asked for once.
     asked: Option<Asked>,
+    /// A time in the day at the top of the view, when its separator is above.
+    day: Option<i64>,
+    /// When the reader last scrolled.
+    scrolled: Option<Instant>,
 }
 
 type Asked = (Option<String>, bool, bool, bool);
@@ -173,6 +179,88 @@ impl Operation<bool> for Reach {
     fn finish(&self) -> Outcome<bool> {
         Outcome::Some(self.done)
     }
+}
+
+fn day_id(timestamp: i64) -> widget::Id {
+    widget::Id::new(format!("day-{:?}", util::day_key(timestamp)))
+}
+
+/// Finds which day is at the top of the transcript.
+struct TopDay {
+    /// The separators drawn, oldest first, each with a time in its day.
+    days: Vec<(widget::Id, i64)>,
+    /// The day of messages drawn above the first separator.
+    before: Option<i64>,
+    tops: Vec<(f32, i64)>,
+    top: Option<f32>,
+}
+
+/// The day whose separator is the last one above `top`.
+fn day_at(tops: &[(f32, i64)], top: f32, before: Option<i64>) -> Option<i64> {
+    tops.iter()
+        .rfind(|(at, _)| *at < top)
+        .map(|(_, day)| *day)
+        .or(before)
+}
+
+impl Operation<Option<i64>> for TopDay {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<i64>>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        if let Some((_, day)) = self.days.iter().find(|(day, _)| id == Some(day)) {
+            self.tops.push((bounds.y, *day));
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&widget::Id>,
+        _bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&list::id(TRANSCRIPT)) {
+            self.top = Some(content.y + translation.y);
+        }
+    }
+
+    fn finish(&self) -> Outcome<Option<i64>> {
+        Outcome::Some(
+            self.top
+                .and_then(|top| day_at(&self.tops, top, self.before)),
+        )
+    }
+}
+
+fn find_day(model: &Model) -> Task {
+    let app = &model.app;
+    let Some((chat, conversation)) = app
+        .current_chat()
+        .and_then(|chat| Some((chat, app.conversations.get(&chat.id)?)))
+    else {
+        return Task::none();
+    };
+    let messages = &conversation.messages;
+    let start = model.transcript.start(messages, app.selecting_in(&chat.id));
+    let mut previous = start.checked_sub(1).map(|at| messages[at].timestamp);
+    let before = previous.and(messages.get(start)).map(|m| m.timestamp);
+    let mut days = Vec::new();
+    for message in &messages[start..] {
+        if previous.map(util::day_key) != Some(util::day_key(message.timestamp)) {
+            days.push((day_id(message.timestamp), message.timestamp));
+        }
+        previous = Some(message.timestamp);
+    }
+    cosmic::iced::runtime::task::widget(TopDay {
+        days,
+        before,
+        tops: Vec::new(),
+        top: None,
+    })
+    .map(|day| cosmic::Action::App(edit("day in view", move |model| model.transcript.day = day)))
 }
 
 fn reach(seek: &Seek) -> Task {
@@ -347,13 +435,7 @@ fn header<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
             Some(Message::Do(search.clone())),
         ));
         if let Some(community) = community {
-            row = row.push(look::icon_button(
-                "system-users-symbolic",
-                model
-                    .tr("Community: {name}")
-                    .replace("{name}", &community.name),
-                Some(Message::Do(Action::OpenCommunity(community.id.clone()))),
-            ));
+            row = row.push(super::communities::switcher(model, community));
         }
     }
     let more = look::icon_button(
@@ -690,7 +772,9 @@ fn transcript<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
         if new_day {
             rows.push((
                 row_key(&format!("day-{:?}", util::day_key(message.timestamp))),
-                chip(util::day_label(app.locale, message.timestamp)),
+                widget::container(chip(util::day_label(app.locale, message.timestamp)))
+                    .id(day_id(message.timestamp))
+                    .into(),
             ));
         }
         let due = placed + rules::notices_above(&notices[placed..], message.timestamp);
@@ -780,6 +864,13 @@ fn transcript<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
         },
     );
     let mut layers = vec![wallpaper(model, width), list];
+    if let Some(day) = state.day
+        && state
+            .scrolled
+            .is_some_and(|scrolled| scrolled.elapsed() < DATE_HOLD)
+    {
+        layers.push(chip(util::day_label(app.locale, day)));
+    }
     if !state.at_bottom() {
         layers.push(newest(model, chat));
     }
@@ -915,6 +1006,7 @@ fn scrolled(model: &mut Model, offset: f32, view: f32, content: f32) -> Task {
     let grew = content - state.content;
     let moved = (offset - state.offset).abs() > 0.5;
     let known = state.content > 0.0;
+    let was_at_bottom = state.at_bottom();
     state.offset = offset;
     state.view = view;
     state.content = content;
@@ -932,7 +1024,15 @@ fn scrolled(model: &mut Model, offset: f32, view: f32, content: f32) -> Task {
         state.moved = true;
         model.app.scroll_to_bottom = false;
     }
-    Task::none()
+    // Following new messages at the end is not scrolling.
+    if !moved || (state.at_bottom() && was_at_bottom) {
+        return Task::none();
+    }
+    state.scrolled = Some(Instant::now());
+    model
+        .ctx
+        .request_repaint_after(DATE_HOLD + Duration::from_millis(30));
+    find_day(model)
 }
 
 pub fn settle(model: &mut Model) -> Task {
@@ -1291,6 +1391,15 @@ mod tests {
         assert_eq!(first, Some(3500.0));
         let last = offset_for((3950.0, 50.0), 500.0, 4000.0, 0.0, Align::Middle);
         assert_eq!(last, Some(0.0));
+    }
+
+    #[test]
+    fn the_date_is_that_of_the_last_separator_scrolled_away() {
+        let tops = [(100.0, 1), (900.0, 2), (1500.0, 3)];
+        assert_eq!(day_at(&tops, 50.0, None), None, "its own separator shows");
+        assert_eq!(day_at(&tops, 50.0, Some(0)), Some(0));
+        assert_eq!(day_at(&tops, 1000.0, None), Some(2));
+        assert_eq!(day_at(&tops, 1500.0, None), Some(2), "not yet away");
     }
 
     #[test]
