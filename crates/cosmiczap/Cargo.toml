@@ -1,0 +1,35 @@
+[package]
+name = "cosmiczap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+description = "A native WhatsApp client for the COSMIC desktop"
+repository = "https://github.com/gumbarros/CosmicZap"
+
+[features]
+default = []
+demo = ["cosmiczap-core/demo"]
+
+[dependencies]
+cosmiczap-core = { path = "../.." }
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+log = "0.4"
+jiff = "1.0"
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+futures-util = "0.3"
+unicode-script = "0.5"
+url = "2"
+mime = { git = "https://github.com/pop-os/window_clipboard.git", tag = "sctk-0.20" }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+rev = "ea55b48486"
+default-features = false
+features = ["winit", "tokio", "a11y", "wayland", "x11", "multi-window", "dbus-config", "wgpu", "xdg-portal", "animated-image", "qr_code", "about", "advanced-shaping"]
+
+# The accessibility tree type of the same checkout, which it does not re-export.
+[dependencies.iced_accessibility]
+git = "https://github.com/pop-os/libcosmic"
+rev = "ea55b48486"

@@ -1,0 +1,14 @@
+/target/
+**/target/
+.idea/
+.vscode/
+.claude/
+.direnv/
+
+/.cache/
+
+/dist/
+
+# Reversa
+.reversa/config.user.toml
+_reversa_sdd/

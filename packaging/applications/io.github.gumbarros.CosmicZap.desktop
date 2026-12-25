@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=CosmicZap
+GenericName=WhatsApp Client
+Comment=A native WhatsApp client
+Exec=cosmiczap %U
+Icon=io.github.gumbarros.CosmicZap
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=whatsapp;chat;messaging;
+StartupWMClass=io.github.gumbarros.CosmicZap
+MimeType=x-scheme-handler/whatsapp;x-scheme-handler/wa;
+SingleMainWindow=true
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit CosmicZap
+Exec=cosmiczap quit
