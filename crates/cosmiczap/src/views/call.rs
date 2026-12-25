@@ -694,14 +694,14 @@ fn settle_call(model: &mut Model) {
         }),
     });
     if let Some(local) = local {
-        model.keep_video(LOCAL, &local);
+        model.keep_frame(LOCAL, &local);
     }
     if let Some(remote) = remote {
-        model.keep_video(REMOTE, &remote);
+        model.keep_frame(REMOTE, &remote);
     }
     for person in people.iter().filter(|person| person.video) {
         if let Some(frame) = model.app.call_member_frames.get(&person.id).cloned() {
-            model.keep_video(&format!("{MEMBER}{}", person.id), &frame);
+            model.keep_frame(&format!("{MEMBER}{}", person.id), &frame);
         }
     }
 }

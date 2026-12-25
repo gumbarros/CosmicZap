@@ -653,7 +653,13 @@ pub fn settle(model: &mut Model) -> Task {
                 }
                 w::image::Handle::from_rgba(*width as u32, *height as u32, rgba.as_ref().clone())
             };
-            Some((name, crate::model::Frame { source: 0, handle }))
+            Some((
+                name,
+                crate::model::Frame {
+                    source: Default::default(),
+                    handle,
+                },
+            ))
         })
         .collect::<Vec<_>>();
     model.frames.extend(frames);
@@ -665,7 +671,7 @@ pub fn settle(model: &mut Model) -> Task {
         model.app.video.session.as_ref()?.last_frame.clone()
     });
     if let Some(frame) = frame {
-        model.keep_video("viewer.video", &frame);
+        model.keep_frame("viewer.video", &frame);
     } else {
         model.frames.remove("viewer.video");
     }

@@ -59,16 +59,21 @@ pub fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<image::RgbaIm
     let mut small = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle);
     // Filter in premultiplied space, then return straight RGBA for upload.
     if matches!(pixels, Cow::Owned(_)) {
-        for pixel in small.pixels_mut() {
-            let alpha = u16::from(pixel[3]);
-            if alpha != 0 && alpha != 255 {
-                for value in &mut pixel.0[..3] {
-                    *value = ((u16::from(*value) * 255 + alpha / 2) / alpha).min(255) as u8;
-                }
+        unpremultiply(&mut small);
+    }
+    Some(small)
+}
+
+/// Convert premultiplied RGBA into straight channels for image consumers.
+pub fn unpremultiply(small: &mut image::RgbaImage) {
+    for pixel in small.pixels_mut() {
+        let alpha = u16::from(pixel[3]);
+        if alpha != 0 && alpha != 255 {
+            for value in &mut pixel.0[..3] {
+                *value = ((u16::from(*value) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }
     }
-    Some(small)
 }
 
 /// A picture's pixels as the editor shows them, so a mark is written where it

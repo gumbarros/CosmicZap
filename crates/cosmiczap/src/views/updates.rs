@@ -650,7 +650,7 @@ pub(super) fn settle(model: &mut Model) {
         }
     }
     if let Some(frame) = frame {
-        model.keep_video(FRAME, &frame);
+        model.keep_frame(FRAME, &frame);
     } else {
         model.frames.remove(FRAME);
         model.values.remove(SEEK);

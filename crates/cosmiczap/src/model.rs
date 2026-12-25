@@ -139,7 +139,7 @@ pub struct Scrolled {
 /// A picture made here rather than read from a file, with the identity of the
 /// pixels it was made from, so an unchanged frame is not uploaded again.
 pub struct Frame {
-    pub source: usize,
+    pub source: std::sync::Weak<cosmiczap_core::RgbaImage>,
     pub handle: widget::image::Handle,
 }
 
@@ -278,12 +278,12 @@ impl Model {
 
     /// Keeps a drawn picture for a frame of pixels, uploading it only when
     /// the pixels are not the ones already kept.
-    pub fn keep_video(&mut self, name: &str, image: &Arc<cosmiczap_core::RgbaImage>) {
-        let source = Arc::as_ptr(image) as usize;
+    pub fn keep_frame(&mut self, name: &str, image: &Arc<cosmiczap_core::RgbaImage>) {
+        let source = Arc::downgrade(image);
         if self
             .frames
             .get(name)
-            .is_some_and(|kept| kept.source == source)
+            .is_some_and(|kept| kept.source.ptr_eq(&source))
         {
             return;
         }
@@ -296,31 +296,6 @@ impl Model {
                     image.height(),
                     image.as_raw().clone(),
                 ),
-            },
-        );
-    }
-    /// Keeps a drawn picture for a frame of pixels, uploading it only when
-    /// the pixels are not the ones already kept.
-    pub fn keep_frame(&mut self, name: &str, image: &Arc<cosmiczap_core::ColorImage>) {
-        let source = Arc::as_ptr(image) as usize;
-        if self
-            .frames
-            .get(name)
-            .is_some_and(|kept| kept.source == source)
-        {
-            return;
-        }
-        let [width, height] = image.resolution();
-        let pixels: Vec<u8> = image
-            .pixels()
-            .iter()
-            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
-            .collect();
-        self.frames.insert(
-            name.to_owned(),
-            Frame {
-                source,
-                handle: widget::image::Handle::from_rgba(width as u32, height as u32, pixels),
             },
         );
     }

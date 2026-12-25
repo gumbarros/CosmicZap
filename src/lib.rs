@@ -72,6 +72,6 @@ pub use cosmiczap_engine::voice;
 pub mod wallpaper;
 
 /// Pixel formats shared by the existing media decoders and palette.
-pub use egui::{Color32, ColorImage};
+pub use egui::Color32;
 
 pub use image::RgbaImage;

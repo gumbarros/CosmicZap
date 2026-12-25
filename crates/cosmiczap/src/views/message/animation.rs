@@ -9,7 +9,7 @@ use std::{
 
 use crate::model::{Element, Model, edit};
 use cosmic::iced::widget::sensor;
-use cosmiczap_core::{ColorImage, animation as decoder};
+use cosmiczap_core::{RgbaImage, animation as decoder};
 
 /// At the decoder's maximum frame count, three entries match its texture budget.
 const MAX_ANIMATIONS: usize = 3;
@@ -22,7 +22,7 @@ struct Animation {
     path: PathBuf,
     started: Instant,
     wake: Option<Instant>,
-    frames: Vec<(Arc<ColorImage>, Duration)>,
+    frames: Vec<(Arc<RgbaImage>, Duration)>,
 }
 
 #[derive(Default)]
@@ -162,7 +162,7 @@ pub(super) fn settle(model: &mut Model) {
 }
 
 impl Animation {
-    fn frame(&self, now: Instant, focused: bool) -> Option<(&Arc<ColorImage>, Option<Duration>)> {
+    fn frame(&self, now: Instant, focused: bool) -> Option<(&Arc<RgbaImage>, Option<Duration>)> {
         let first = &self.frames.first()?.0;
         if !focused || self.frames.len() == 1 {
             return Some((first, None));

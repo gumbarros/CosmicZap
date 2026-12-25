@@ -643,7 +643,7 @@ fn pages<'a>(model: &Model, key: &'static str, previous: bool, next: bool) -> El
 pub(crate) type Animation = (
     PathBuf,
     Instant,
-    Option<Arc<Vec<(Arc<cosmiczap_core::ColorImage>, Duration)>>>,
+    Option<Arc<Vec<(Arc<cosmiczap_core::RgbaImage>, Duration)>>>,
 );
 const ANIMATION_FRAME: &str = "picker.animation.frame";
 
