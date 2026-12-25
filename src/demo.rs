@@ -5546,19 +5546,15 @@ pub fn group_call_sample(app: &mut App, incoming: bool, video: bool) {
 /// stand-in for a camera, with no person a real call could show.
 /// What the camera shows in the demo and in tests: a stock picture, never a
 /// real camera.
-pub fn camera_frame() -> egui::ColorImage {
+pub fn camera_frame() -> image::RgbaImage {
     stock_frame(stock::DUSK, 720)
 }
 
-fn stock_frame(photo: stock::Photo, height: u32) -> egui::ColorImage {
-    let picture = image::load_from_memory(photo.bytes)
+fn stock_frame(photo: stock::Photo, height: u32) -> image::RgbaImage {
+    image::load_from_memory(photo.bytes)
         .expect("the demo pictures decode")
         .resize(height * 2, height, image::imageops::FilterType::Triangle)
-        .to_rgba8();
-    egui::ColorImage::from_rgba_unmultiplied(
-        [picture.width() as usize, picture.height() as usize],
-        picture.as_raw(),
-    )
+        .to_rgba8()
 }
 
 #[allow(dead_code)]
@@ -25663,7 +25659,7 @@ mod tests {
         app.attach(&ctx);
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         render(&mut app, &ctx);
         ctx.data_mut(|data| {
@@ -32848,8 +32844,8 @@ mod call_preview_tests {
             screen
                 .call_remote_frame
                 .as_ref()
-                .map(|frame| frame.resolution()),
-            Some([540, 720]),
+                .map(|frame| frame.dimensions()),
+            Some((540, 720)),
             "the peer's picture keeps the shape a portrait phone sends"
         );
     }

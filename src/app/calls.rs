@@ -247,8 +247,8 @@ impl App {
     /// A video call's newest pictures, from the account the call is on.
     pub fn handle_call_video(
         &mut self,
-        local: Option<std::sync::Arc<egui::ColorImage>>,
-        remote: Option<std::sync::Arc<egui::ColorImage>>,
+        local: Option<std::sync::Arc<image::RgbaImage>>,
+        remote: Option<std::sync::Arc<image::RgbaImage>>,
         from: Option<String>,
     ) {
         if self.call_account.as_ref() != Some(&self.account().id) || !self.call_live() {
@@ -1117,7 +1117,7 @@ mod tests {
             update
         };
         app.handle_call_update(with(false));
-        let image = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::BLACK));
+        let image = Arc::new(image::RgbaImage::new(2, 2));
         app.handle_call_video(None, Some(image), Some(ADA.to_owned()));
         app.handle_call_update(with(true));
         assert!(app.call_member_frames.contains_key(ADA));

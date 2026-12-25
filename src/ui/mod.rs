@@ -1865,3 +1865,12 @@ mod idle_tests {
         );
     }
 }
+
+pub(crate) fn texture_pixels(image: &image::RgbaImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    )
+}
+
+mod video_frame;

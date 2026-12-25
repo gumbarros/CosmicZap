@@ -1401,7 +1401,7 @@ fn video(
     let aspect = status
         .as_ref()
         .and_then(|status| status.frame.as_ref())
-        .map(|frame| frame.resolution())
+        .map(|frame| [frame.width(), frame.height()])
         .filter(|size| size[0] > 0 && size[1] > 0)
         .map_or_else(
             || vec2(16.0, 9.0),
@@ -1415,7 +1415,7 @@ fn video(
     match status.as_ref().and_then(|status| status.frame.clone()) {
         Some(frame) => {
             ui.painter().image(
-                frame.id(),
+                super::video_frame::texture(ui.ctx(), &frame).id(),
                 media,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 egui::Color32::WHITE,

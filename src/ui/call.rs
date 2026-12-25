@@ -1275,7 +1275,7 @@ fn group_live(
 enum Tile<'a> {
     Person(&'a CallPerson),
     /// Our own camera's picture.
-    Me(std::sync::Arc<egui::ColorImage>),
+    Me(std::sync::Arc<image::RgbaImage>),
     /// Ourselves while our camera is off, or on a voice call.
     MyPhoto(&'a CallPerson),
     /// How many more are on the call than the grid holds.
@@ -1479,7 +1479,7 @@ fn answer(
 }
 
 /// A picture's size as a vector.
-fn image_size(image: &egui::ColorImage) -> Vec2 {
+fn image_size(image: &image::RgbaImage) -> Vec2 {
     vec2(image.width() as f32, image.height() as f32)
 }
 
@@ -1499,20 +1499,20 @@ pub fn call_texture(
     ui: &egui::Ui,
     kept: &mut Option<crate::app::CallTexture>,
     name: &str,
-    image: &std::sync::Arc<egui::ColorImage>,
+    image: &std::sync::Arc<image::RgbaImage>,
 ) -> egui::TextureId {
     match kept {
         Some(kept) if std::sync::Arc::ptr_eq(&kept.frame, image) => kept.texture.id(),
         Some(kept) => {
             kept.texture
-                .set(std::sync::Arc::clone(image), TextureOptions::LINEAR);
+                .set(super::texture_pixels(image), TextureOptions::LINEAR);
             kept.frame = std::sync::Arc::clone(image);
             kept.texture.id()
         }
         None => {
             let texture =
                 ui.ctx()
-                    .load_texture(name, std::sync::Arc::clone(image), TextureOptions::LINEAR);
+                    .load_texture(name, super::texture_pixels(image), TextureOptions::LINEAR);
             let id = texture.id();
             *kept = Some(crate::app::CallTexture {
                 texture,

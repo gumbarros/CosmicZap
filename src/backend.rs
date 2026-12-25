@@ -1892,8 +1892,8 @@ pub enum Event {
     },
     /// One video frame for the call screen: our own preview, the peer's picture, or both.
     CallVideo {
-        local: Option<Arc<egui::ColorImage>>,
-        remote: Option<Arc<egui::ColorImage>>,
+        local: Option<Arc<image::RgbaImage>>,
+        remote: Option<Arc<image::RgbaImage>>,
         /// Whose picture `remote` is on a group call, by chat id; `None` for the peer of a
         /// one-to-one call.
         from: Option<String>,

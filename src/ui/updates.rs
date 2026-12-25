@@ -690,7 +690,7 @@ fn post(
             let shape = playing
                 .as_ref()
                 .and_then(|playing| playing.frame.as_ref())
-                .map(|frame| frame.resolution_vec2())
+                .map(|frame| egui::vec2(frame.width() as f32, frame.height() as f32))
                 .or_else(|| match (media.width, media.height) {
                     (Some(width), Some(height)) if width > 0 && height > 0 => {
                         Some(vec2(width as f32, height as f32))
@@ -900,7 +900,7 @@ fn clip(
     match &frame {
         Some(frame) => {
             ui.painter().image(
-                frame.id(),
+                super::video_frame::texture(ui.ctx(), frame).id(),
                 area,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,

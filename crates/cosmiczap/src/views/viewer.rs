@@ -665,7 +665,7 @@ pub fn settle(model: &mut Model) -> Task {
         model.app.video.session.as_ref()?.last_frame.clone()
     });
     if let Some(frame) = frame {
-        model.keep_frame("viewer.video", &frame);
+        model.keep_video("viewer.video", &frame);
     } else {
         model.frames.remove("viewer.video");
     }

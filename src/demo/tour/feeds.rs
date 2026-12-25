@@ -17,7 +17,7 @@
 
 use super::super::stock;
 use crate::{app::App, video::Frames};
-use egui::ColorImage;
+use image::RgbaImage;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 /// The environment variable naming the clips.
@@ -81,8 +81,8 @@ struct Clip {
     /// Whether the pass being decoded has given a frame yet.
     decoded: bool,
     /// The decoded frame due next, by its time in its pass.
-    next: Option<(Duration, ColorImage)>,
-    shown: Option<Arc<ColorImage>>,
+    next: Option<(Duration, RgbaImage)>,
+    shown: Option<Arc<RgbaImage>>,
     failed: bool,
 }
 
@@ -106,7 +106,7 @@ impl Clip {
     }
 
     /// The picture showing `elapsed` into the clip, looped.
-    fn at(&mut self, elapsed: Duration) -> Option<Arc<ColorImage>> {
+    fn at(&mut self, elapsed: Duration) -> Option<Arc<RgbaImage>> {
         loop {
             if let Some((when, _)) = &self.next {
                 if self.pass + *when > elapsed {
@@ -146,7 +146,7 @@ impl Clip {
 /// The pictures a demo call's tiles show, moving or still.
 pub(super) struct Feeds {
     clips: HashMap<Role, Clip>,
-    stills: HashMap<Role, Arc<ColorImage>>,
+    stills: HashMap<Role, Arc<RgbaImage>>,
     /// The tour time each tile first showed video on this call.
     began: HashMap<Role, f32>,
 }
@@ -216,7 +216,7 @@ impl Feeds {
 
     /// The picture for the first of `roles` with a clip, or the still for
     /// the last of them.
-    fn picture(&mut self, roles: &[Role], at: f32) -> Option<Arc<ColorImage>> {
+    fn picture(&mut self, roles: &[Role], at: f32) -> Option<Arc<RgbaImage>> {
         let role = roles
             .iter()
             .find(|role| self.clips.contains_key(*role))
@@ -232,7 +232,7 @@ impl Feeds {
 }
 
 /// The stock picture standing in for `role`, as the call screenshots use.
-fn still<'a>(stills: &'a mut HashMap<Role, Arc<ColorImage>>, role: &Role) -> &'a Arc<ColorImage> {
+fn still<'a>(stills: &'a mut HashMap<Role, Arc<RgbaImage>>, role: &Role) -> &'a Arc<RgbaImage> {
     stills.entry(role.clone()).or_insert_with(|| {
         let (photo, height) = match role {
             Role::Peer => (stock::SPACEWALK, 720),
@@ -280,8 +280,8 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again), "no new picture within a frame");
         let later = clip.at(Duration::from_secs(1)).expect("a later frame");
         assert!(!Arc::ptr_eq(&first, &later));
-        assert_ne!(first.pixels(), later.pixels(), "the picture moves");
-        assert!(first.resolution()[0] <= 320 && first.resolution()[1] <= 320);
+        assert_ne!(first.as_raw(), later.as_raw(), "the picture moves");
+        assert!(first.width() <= 320 && first.height() <= 320);
         let length = Duration::from_secs_f64(f64::from(stock::CLIP_SECONDS));
         let looped = clip.at(length * 2 + Duration::from_millis(500));
         assert!(looped.is_some(), "still playing after two loops");

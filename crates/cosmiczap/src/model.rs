@@ -278,6 +278,29 @@ impl Model {
 
     /// Keeps a drawn picture for a frame of pixels, uploading it only when
     /// the pixels are not the ones already kept.
+    pub fn keep_video(&mut self, name: &str, image: &Arc<cosmiczap_core::RgbaImage>) {
+        let source = Arc::as_ptr(image) as usize;
+        if self
+            .frames
+            .get(name)
+            .is_some_and(|kept| kept.source == source)
+        {
+            return;
+        }
+        self.frames.insert(
+            name.to_owned(),
+            Frame {
+                source,
+                handle: widget::image::Handle::from_rgba(
+                    image.width(),
+                    image.height(),
+                    image.as_raw().clone(),
+                ),
+            },
+        );
+    }
+    /// Keeps a drawn picture for a frame of pixels, uploading it only when
+    /// the pixels are not the ones already kept.
     pub fn keep_frame(&mut self, name: &str, image: &Arc<cosmiczap_core::ColorImage>) {
         let source = Arc::as_ptr(image) as usize;
         if self

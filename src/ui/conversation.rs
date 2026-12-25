@@ -12457,8 +12457,11 @@ fn video(
                 ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
                 paint_texture(
                     ui,
-                    fit_within(frame.resolution_vec2(), rect),
-                    frame.id(),
+                    fit_within(
+                        egui::vec2(frame.width() as f32, frame.height() as f32),
+                        rect,
+                    ),
+                    super::video_frame::texture(ui.ctx(), frame).id(),
                     Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                     6.0,
                 );
@@ -12878,7 +12881,12 @@ fn video_note(
         let frame = status
             .as_ref()
             .and_then(|status| status.frame.as_ref())
-            .map(|frame| (frame.id(), frame.resolution_vec2()));
+            .map(|frame| {
+                (
+                    super::video_frame::texture(ui.ctx(), frame).id(),
+                    egui::vec2(frame.width() as f32, frame.height() as f32),
+                )
+            });
         let poster = || {
             let bytes = message.thumbnail.as_deref()?;
             let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
@@ -12892,7 +12900,7 @@ fn video_note(
                 ui,
                 picture,
                 texture,
-                crate::video::square_uv(size.x, size.y),
+                super::video_frame::square_uv(size.x, size.y),
                 picture.width() / 2.0,
             ),
             None => {
@@ -12909,7 +12917,7 @@ fn video_note(
                 Stroke::new(3.0, palette.secondary.gamma_multiply(0.35)),
             );
             ui.painter().add(egui::Shape::line(
-                crate::video::arc(center, ring, status.fraction()),
+                super::video_frame::arc(center, ring, status.fraction()),
                 Stroke::new(3.0, palette.accent),
             ));
         }

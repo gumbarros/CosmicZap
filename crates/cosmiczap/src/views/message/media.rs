@@ -293,7 +293,7 @@ pub fn settle(model: &mut Model) -> Task {
         if model.value("message-video-visible") == name {
             model.app.video.saw(id);
         }
-        model.keep_frame(&name, &image);
+        model.keep_video(&name, &image);
         active = Some(name);
     }
     model

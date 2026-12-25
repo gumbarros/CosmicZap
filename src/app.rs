@@ -55,7 +55,7 @@ const CALL_FAREWELL: Duration = Duration::from_millis(1500);
 /// A video call's picture on the GPU, and the frame it was last filled from.
 pub struct CallTexture {
     pub texture: egui::TextureHandle,
-    pub frame: std::sync::Arc<egui::ColorImage>,
+    pub frame: std::sync::Arc<image::RgbaImage>,
 }
 
 /// A pane that scrolls on its own, which a scroll gesture stays with.
@@ -1129,15 +1129,15 @@ pub struct App {
     /// said anything about it yet.
     call_placed: Option<Instant>,
     /// The newest camera preview and peer picture of a video call.
-    pub call_local_frame: Option<std::sync::Arc<egui::ColorImage>>,
-    pub call_remote_frame: Option<std::sync::Arc<egui::ColorImage>>,
+    pub call_local_frame: Option<std::sync::Arc<image::RgbaImage>>,
+    pub call_remote_frame: Option<std::sync::Arc<image::RgbaImage>>,
     /// The textures those pictures are drawn through, updated in place rather
     /// than made afresh for every frame.
     pub call_local_texture: Option<CallTexture>,
     pub call_remote_texture: Option<CallTexture>,
     /// The newest picture of each group member whose video is arriving, by chat id, and the
     /// texture each is drawn through.
-    pub call_member_frames: HashMap<String, std::sync::Arc<egui::ColorImage>>,
+    pub call_member_frames: HashMap<String, std::sync::Arc<image::RgbaImage>>,
     pub call_member_textures: HashMap<String, CallTexture>,
     /// Whether CosmicZap starts at login, when this installation supports it.
     pub start_with_system: Option<bool>,
@@ -3375,7 +3375,6 @@ impl App {
                 *texture = None;
             }
         }
-        self.video.attach(ctx);
         if let Some(preview) = &mut self.image_preview {
             preview.clear_prefetch();
         }
@@ -10391,10 +10390,10 @@ impl App {
                     let camera = if self.backend.is_offline() {
                         crate::camera::Viewfinder::showing(crate::demo::camera_frame())
                     } else {
-                        crate::camera::Viewfinder::open(ctx.clone())
+                        crate::camera::Viewfinder::open(self.waker.clone())
                     };
                     #[cfg(not(any(test, feature = "demo")))]
-                    let camera = crate::camera::Viewfinder::open(ctx.clone());
+                    let camera = crate::camera::Viewfinder::open(self.waker.clone());
                     self.camera = Some(camera);
                     self.camera_chat = self.camera_target();
                 }
@@ -10414,15 +10413,11 @@ impl App {
                     && self.camera_target() == self.camera_chat
                 {
                     self.camera = None;
-                    let [width, height] = frame.resolution();
-                    // Mirrored, as the viewfinder showed it. Camera frames
-                    // are opaque, so premultiplied is straight.
-                    let rgba = frame
-                        .pixels()
-                        .chunks_exact(width)
-                        .flat_map(|row| row.iter().rev())
-                        .flat_map(|pixel| pixel.to_array())
-                        .collect();
+                    let (width, height) = (frame.width() as usize, frame.height() as usize);
+                    // Match the mirrored viewfinder at capture resolution.
+                    let mut frame = frame;
+                    image::imageops::flip_horizontal_in_place(&mut frame);
+                    let rgba = frame.into_raw();
                     let id = self.stage(Pending::Picture {
                         width,
                         height,
@@ -12842,7 +12837,7 @@ impl App {
         }
         self.tick(ctx);
         self.tick_audio(ctx);
-        self.tick_video(ctx);
+        self.tick_video();
         self.apply_actions(ctx);
         let focused_now = !self.window_hidden
             && !self.app_lock.is_locked()
@@ -13332,7 +13327,7 @@ impl App {
 
     /// Shows the playing video's frames, stops it once its chat is left, and
     /// hands a video it cannot decode to the system player.
-    fn tick_video(&mut self, ctx: &egui::Context) {
+    fn tick_video(&mut self) {
         // A status's video plays while the viewer shows its post; leaving the
         // post, the viewer or the page stops it.
         if let Some(id) = self.video_status.clone()
@@ -13363,7 +13358,7 @@ impl App {
         // it is open.
         self.video
             .set_expanded(self.image_preview.is_some() || status_video);
-        if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll(ctx) {
+        if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll() {
             self.toast(crate::i18n::gettext(
                 self.locale,
                 "This video opens in your system player",
@@ -21746,7 +21741,7 @@ mod tests {
         // The frames after it, a chat list update and the arrow keys all
         // leave it on screen.
         for _ in 0..3 {
-            app.tick_video(&ctx);
+            app.tick_video();
         }
         assert!(app.image_preview.is_some(), "a frame leaves it open");
         app.apply_backend_event(Event::Chats(app.chats.clone()), true);
@@ -21796,10 +21791,10 @@ mod tests {
             },
             &ctx,
         );
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.image_preview.is_some(), "its chat is open");
         app.open_chat = None;
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.image_preview.is_none(), "it leaves with its chat");
     }
 
@@ -22709,10 +22704,14 @@ mod tests {
     fn attaching_a_new_window_releases_call_textures_but_keeps_frames() {
         let mut app = app();
         let old_ctx = egui::Context::default();
-        let image = std::sync::Arc::new(egui::ColorImage::example());
+        let image = std::sync::Arc::new(image::RgbaImage::new(2, 2));
         app.call_local_frame = Some(image.clone());
         app.call_local_texture = Some(CallTexture {
-            texture: old_ctx.load_texture("old-call", image.clone(), egui::TextureOptions::LINEAR),
+            texture: old_ctx.load_texture(
+                "old-call",
+                crate::ui::texture_pixels(&image),
+                egui::TextureOptions::LINEAR,
+            ),
             frame: image.clone(),
         });
         app.call_member_frames
@@ -22722,7 +22721,7 @@ mod tests {
             CallTexture {
                 texture: old_ctx.load_texture(
                     "old-member",
-                    image.clone(),
+                    crate::ui::texture_pixels(&image),
                     egui::TextureOptions::LINEAR,
                 ),
                 frame: image.clone(),
@@ -25672,7 +25671,7 @@ mod tests {
         ));
         // Leaving the chat stops it.
         app.open_chat = None;
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.video.message().is_none());
     }
 
@@ -25770,7 +25769,7 @@ mod tests {
 
         // Leaving the chat stops the video and takes the viewer down with it.
         app.open_chat = None;
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.video.message().is_none());
         assert!(app.image_preview.is_none());
         assert_eq!(app.video.side(), bubble);
@@ -28427,10 +28426,9 @@ mod tests {
         app.open_chat = Some(chat.into());
         // Red on the left of the camera's frame, blue on the right.
         app.camera_chat = app.camera_target();
-        app.camera = Some(crate::camera::Viewfinder::showing(egui::ColorImage::new(
-            [2, 1],
-            vec![egui::Color32::RED, egui::Color32::BLUE],
-        )));
+        app.camera = Some(crate::camera::Viewfinder::showing(
+            image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap(),
+        ));
         app.apply(Action::TakePhoto, &ctx);
         assert!(app.camera.is_none(), "the camera closes");
         assert_eq!(app.pending.len(), 1);
@@ -28455,7 +28453,7 @@ mod tests {
         app.open_chat = Some(first.into());
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         app.apply(Action::OpenChat(second.into()), &ctx);
         assert!(app.camera.is_none());
@@ -28475,7 +28473,7 @@ mod tests {
         app.open_chat = Some(chat.into());
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         app.apply(Action::CloseChat, &ctx);
         app.apply(Action::TakePhoto, &ctx);
@@ -28495,7 +28493,7 @@ mod tests {
         app.open_chat = Some(chat.into());
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         app.apply(Action::CloseCamera, &ctx);
         assert!(app.camera.is_none());
@@ -32905,7 +32903,7 @@ mod name_tests {
             "the chat clip no longer waits to take the player"
         );
         assert_eq!(app.video.message(), Some("status-1"));
-        app.tick_video(&ctx);
+        app.tick_video();
         assert_eq!(app.video.message(), Some("status-1"), "the viewer keeps it");
         assert!(
             app.video.side() > bubble,
@@ -32913,7 +32911,7 @@ mod name_tests {
         );
 
         app.apply(Action::NextStatus, &ctx);
-        app.tick_video(&ctx);
+        app.tick_video();
         assert_eq!(app.video.message(), None, "the next post stops it");
         assert_eq!(app.video_status, None, "and may start its own");
     }

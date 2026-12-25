@@ -650,7 +650,7 @@ pub(super) fn settle(model: &mut Model) {
         }
     }
     if let Some(frame) = frame {
-        model.keep_frame(FRAME, &frame);
+        model.keep_video(FRAME, &frame);
     } else {
         model.frames.remove(FRAME);
         model.values.remove(SEEK);
@@ -660,7 +660,7 @@ pub(super) fn settle(model: &mut Model) {
 fn settle_post(
     model: &mut Model,
     status: &StatusUpdate,
-) -> Option<std::sync::Arc<cosmiczap_core::ColorImage>> {
+) -> Option<std::sync::Arc<cosmiczap_core::RgbaImage>> {
     let mut actions = Vec::new();
     let mut frame = None;
     if let Content::Image { media, .. } | Content::Video { media, .. } = &status.content {
