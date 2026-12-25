@@ -20,10 +20,10 @@ use crate::model::{Element, Message, Model, Task, edit, edit_task, toggle};
 use crate::{list, look};
 use cosmiczap_core::app::{App, Conversation, JumpHighlight};
 use cosmiczap_core::audio::State;
+use cosmiczap_core::list_nav::Step;
 use cosmiczap_core::model::{AccountId, Action, Chat, ChatId, Dialog, Message as Item_, Scroll};
 use cosmiczap_core::settings::WallpaperColor;
 use cosmiczap_core::ui::conversation as rules;
-use cosmiczap_core::ui::list_nav::Step;
 use cosmiczap_core::util;
 
 const TRANSCRIPT: &str = "transcript";

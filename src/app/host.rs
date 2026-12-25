@@ -51,6 +51,19 @@ pub struct Host {
     context: egui::Context,
 }
 
+// The original offline harness still observes requests through a test window.
+#[cfg(any(test, feature = "demo"))]
+pub(crate) fn attach_demo_waker(waker: &crate::backend::Waker, ctx: &egui::Context) {
+    let ctx = ctx.clone();
+    waker.listen(move |delay| {
+        if delay.is_zero() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(delay);
+        }
+    });
+}
+
 impl Host {
     pub fn new(
         waker: &crate::backend::Waker,

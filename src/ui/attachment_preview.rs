@@ -60,7 +60,10 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
             {
                 *texture = Some(ui.ctx().load_texture(
                     format!("pending-picture-{}", staged.id),
-                    std::sync::Arc::clone(image),
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width() as usize, image.height() as usize],
+                        image.as_raw(),
+                    ),
                     egui::TextureOptions::LINEAR,
                 ));
             }

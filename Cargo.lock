@@ -1872,6 +1872,7 @@ dependencies = [
  "async-channel",
  "base64 0.23.1",
  "cbc",
+ "cosmiczap-engine",
  "directories",
  "egui",
  "egui_extras",
@@ -1918,11 +1919,9 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "ogg",
  "open",
  "openh264",
  "openh264-sys2",
- "opus",
  "phonenumber",
  "png 0.18.1",
  "qrcode 0.14.1",
@@ -1945,7 +1944,6 @@ dependencies = [
  "sonora-aec3",
  "symphonia",
  "tempfile",
- "tiny-skia 0.12.0",
  "tokio",
  "tokio-rustls",
  "tokio-websockets",
@@ -1963,6 +1961,20 @@ dependencies = [
  "zbus-secret-service-keyring-store",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "cosmiczap-engine"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "ogg",
+ "opus",
+ "serde",
+ "sha2",
+ "tempfile",
+ "tiny-skia 0.12.0",
 ]
 
 [[package]]

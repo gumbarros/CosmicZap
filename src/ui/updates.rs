@@ -14,10 +14,7 @@ use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
 
-/// The backgrounds a text status can be posted on, as 0xAARRGGBB.
-pub const BACKGROUNDS: [u32; 6] = [
-    0xFF1E6E4F, 0xFF1F3A5F, 0xFF5B2A6E, 0xFF7A2E1D, 0xFF2E4A2E, 0xFF3A3A3A,
-];
+pub use crate::model::BACKGROUNDS;
 
 /// The name of a background, in the reader's language, for the swatches'
 /// accessible names. Each name is its own literal, so extraction finds it.

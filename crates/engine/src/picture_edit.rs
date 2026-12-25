@@ -8,6 +8,14 @@ use crate::model::{
     InspectedPicture, Mark, PictureBlocks, PictureCrop, PictureFile, PictureOrigin, PictureSource,
 };
 
+/// Lowercase hex SHA-256 of an image's bytes, its identity everywhere.
+pub fn content_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 /// Quality of an opaque picture written back. The send path passes a JPEG
 /// through untouched, so this is the only lossy step for one.
 const QUALITY: u8 = 92;
@@ -20,21 +28,26 @@ pub struct Edited {
 }
 
 /// Largest side of a staged picture's review texture.
-pub(crate) const PREVIEW_SIDE: usize = 1024;
+pub const PREVIEW_SIDE: usize = 1024;
 
 /// Resize pasted pixels on a blocking worker, premultiplying transparent colours first.
-pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::ColorImage> {
+pub fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<image::RgbaImage> {
     let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
     if width == 0 || height == 0 {
         return None;
     }
     // Validate before allocating; opaque pastes can keep borrowing their source.
     image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)?;
+    if width.max(height) <= PREVIEW_SIDE as u32 {
+        return image::RgbaImage::from_raw(width, height, rgba.to_vec());
+    }
     let mut pixels = Cow::Borrowed(rgba);
     if rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
         for pixel in pixels.to_mut().as_chunks_mut::<4>().0 {
-            *pixel = egui::Color32::from_rgba_unmultiplied(pixel[0], pixel[1], pixel[2], pixel[3])
-                .to_array();
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
         }
     }
     let picture = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, &*pixels)?;
@@ -43,11 +56,19 @@ pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::
         ((width as f32 * scale) as u32).max(1),
         ((height as f32 * scale) as u32).max(1),
     );
-    let small = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle);
-    Some(egui::ColorImage::from_rgba_premultiplied(
-        [w as usize, h as usize],
-        small.as_raw(),
-    ))
+    let mut small = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle);
+    // Filter in premultiplied space, then return straight RGBA for upload.
+    if matches!(pixels, Cow::Owned(_)) {
+        for pixel in small.pixels_mut() {
+            let alpha = u16::from(pixel[3]);
+            if alpha != 0 && alpha != 255 {
+                for value in &mut pixel.0[..3] {
+                    *value = ((u16::from(*value) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+    }
+    Some(small)
 }
 
 /// A picture's pixels as the editor shows them, so a mark is written where it
@@ -64,7 +85,7 @@ pub fn inspect(bytes: Vec<u8>) -> Result<InspectedPicture, String> {
         width: picture.width(),
         height: picture.height(),
         file: PictureFile {
-            hash: super::sticker_store::content_hash(&bytes),
+            hash: content_hash(&bytes),
             bytes: bytes.into(),
         },
     })
@@ -147,7 +168,7 @@ pub fn write(origin: &PictureOrigin, dir: &Path) -> Result<PathBuf, String> {
         PictureSource::Pasted(rgba) => edit_pasted(rgba, *width, *height, *crop, *turns, marks),
     }?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let name = super::sticker_store::content_hash(&picture.bytes);
+    let name = content_hash(&picture.bytes);
     let path = dir.join(format!("{name}.{}", picture.extension));
     std::fs::write(&path, picture.bytes).map_err(|error| error.to_string())?;
     Ok(path)
@@ -206,7 +227,7 @@ fn blank_layer(width: u32, height: u32) -> Result<tiny_skia::Pixmap, String> {
 /// written file: `area` (left, top, right, bottom) of the source turned
 /// `turns` quarters clockwise and scaled to `size` pixels. A pixelated block
 /// is opaque, in `cell`'s colour.
-pub(crate) fn preview_layer<'a>(
+pub fn preview_layer<'a>(
     marks: impl IntoIterator<Item = &'a Mark>,
     (width, height): (u32, u32),
     turns: u8,
@@ -252,7 +273,7 @@ pub(crate) fn preview_layer<'a>(
 
 /// The part of the picture on screen that holds these marks, as
 /// `preview_layer` takes it, or none where they draw nothing.
-pub(crate) fn marked_area(
+pub fn marked_area(
     marks: &[Mark],
     (width, height): (u32, u32),
     turns: u8,
@@ -481,11 +502,10 @@ mod tests {
         ] {
             let pixels = [80, 120, 180, 100].repeat(width * height);
             let result = preview(width, height, &pixels).unwrap();
-            assert_eq!(result.resolution(), expected);
-            assert_eq!(
-                result.pixels()[0],
-                egui::Color32::from_rgba_unmultiplied(80, 120, 180, 100)
-            );
+            assert_eq!([result.width(), result.height()], expected);
+            let [r, g, b, a] = result.get_pixel(0, 0).0;
+            assert_eq!(a, 100);
+            assert!(r.abs_diff(80) <= 1 && g.abs_diff(120) <= 1 && b.abs_diff(180) <= 1);
             assert_eq!(&pixels[..4], &[80, 120, 180, 100]);
         }
         assert!(preview(0, 1, &[]).is_none());
@@ -503,10 +523,10 @@ mod tests {
         };
         let blue = preview(2048, 1, &pixels([0, 0, 255, 0])).unwrap();
         let black = preview(2048, 1, &pixels([0, 0, 0, 0])).unwrap();
-        assert_eq!(blue.pixels(), black.pixels());
+        assert_eq!(blue, black);
         for pixel in blue.pixels() {
-            let [red, green, blue, alpha] = pixel.to_array();
-            assert_eq!(red, alpha);
+            let [red, green, blue, alpha] = pixel.0;
+            assert_eq!(red, 255);
             assert_eq!((green, blue), (0, 0));
             assert!((100..=155).contains(&alpha));
         }

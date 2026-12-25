@@ -10,7 +10,7 @@ use crate::model::ChatId;
 /// A failed collection blocks every pending chat, not just the failed chat.
 /// The archive owns the durable queue; this only limits work on the connection.
 #[derive(Default)]
-pub(super) struct ReadSync {
+pub struct ReadSync {
     /// Chat, position, and whether the write marks the chat read.
     in_flight: Option<(ChatId, i64, bool)>,
     retry_at: Option<Instant>,

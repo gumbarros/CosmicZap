@@ -1322,18 +1322,14 @@ pub enum Pending {
     Document(PathBuf),
 }
 
-/// What names a staged attachment. It is handed out when the attachment is
-/// staged and never changes afterwards, so work that finishes later can say
-/// which attachment it belongs to instead of which place in the strip it sat
-/// in when the work started.
-pub type AttachmentId = u64;
+pub use crate::model::AttachmentId;
 
 /// One attachment in the strip, with the identity it keeps while it is staged.
 pub struct Staged {
     pub id: AttachmentId,
     pub item: Pending,
     /// Bounded pixels retained so a replacement window can upload them again.
-    pub preview: Option<std::sync::Arc<egui::ColorImage>>,
+    pub preview: Option<std::sync::Arc<image::RgbaImage>>,
 }
 
 impl App {
@@ -1443,12 +1439,7 @@ impl App {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-/// A display-name mention selected in the composer and captured with a send.
-pub struct ComposerMention {
-    id: String,
-    name: String,
-}
+pub use cosmiczap_engine::model::ComposerMention;
 
 impl Pending {
     /// Whether the composer can preview the file as an image.
@@ -3390,7 +3381,7 @@ impl App {
         }
         #[cfg(any(test, feature = "demo"))]
         for account in &self.accounts {
-            account.backend.attach_demo_window(ctx);
+            host::attach_demo_waker(account.backend.demo_waker(), ctx);
         }
         // A window is here, so a hidden start's wait for a panel is over.
         self.tray_wait = None;
@@ -6170,7 +6161,7 @@ impl App {
                     && matches!(staged.item, Pending::Picture { .. })
                 {
                     staged.preview = Some(std::sync::Arc::new(
-                        image.unwrap_or_else(egui::ColorImage::example),
+                        image.unwrap_or_else(|| image::RgbaImage::new(1, 1)),
                     ));
                 }
             }
@@ -11601,7 +11592,7 @@ impl App {
                 self.scroll_page = Some(scroll);
             }
             Action::MessageCursor(step) => {
-                use crate::ui::list_nav::Step;
+                use cosmiczap_engine::list_nav::Step;
                 let Some(chat) = self.open_chat.clone() else {
                     return;
                 };
@@ -11622,7 +11613,8 @@ impl App {
                     .and_then(|id| messages.iter().position(|message| &message.id == id))
                     .map(|index| crate::ui::conversation::row_of(&starts, index))
                     .or(starts.len().checked_sub(1));
-                let Some(row) = crate::ui::list_nav::step(current, starts.len(), step) else {
+                let Some(row) = cosmiczap_engine::list_nav::step(current, starts.len(), step)
+                else {
                     return;
                 };
                 let id = messages[starts[row]].id.clone();
@@ -16097,7 +16089,7 @@ mod tests {
         };
         let shell = Waker::default();
         let ctx = egui::Context::default();
-        shell.attach(&ctx);
+        crate::app::host::attach_demo_waker(&shell, &ctx);
         let root = tempfile::tempdir().unwrap();
         let demo = App::demo(&shell, AppDirs::under(root.path()), Settings::default());
         assert!(wakes(&demo, &ctx) > 0, "the demo's wakes reach the window");
@@ -16119,7 +16111,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
             let ctx = crate::motion::tests::reading(reader);
-            app.waker.attach(&ctx);
+            crate::app::host::attach_demo_waker(&app.waker, &ctx);
             app.recording = Some(Recorder::rehearsal());
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.tick_audio(ui.ctx()));
             output.textures_delta.clear();
@@ -16687,8 +16679,8 @@ mod tests {
             true,
         );
         assert_eq!(
-            app.pending[0].preview.as_ref().unwrap().resolution(),
-            [1024, 1]
+            app.pending[0].preview.as_ref().unwrap().dimensions(),
+            (1024, 1)
         );
         app.apply_backend_event(
             Event::PictureEdited {
@@ -16740,7 +16732,7 @@ mod tests {
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
-                image: Some(egui::ColorImage::example()),
+                image: Some(image::RgbaImage::new(1, 1)),
             },
             false,
         );
@@ -16759,7 +16751,7 @@ mod tests {
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
-                image: Some(egui::ColorImage::example()),
+                image: Some(image::RgbaImage::new(1, 1)),
             },
             false,
         );
@@ -18589,7 +18581,7 @@ mod tests {
             answered: false,
         });
         let ctx = egui::Context::default();
-        app.waker.attach(&ctx);
+        crate::app::host::attach_demo_waker(&app.waker, &ctx);
         // Quiet passes use up egui's own follow-up frames.
         for _ in 0..10 {
             if !ctx.has_requested_repaint() {
@@ -25523,7 +25515,7 @@ mod tests {
     /// for older history.
     #[test]
     fn home_on_the_oldest_message_asks_for_older_history() {
-        use crate::ui::list_nav::Step;
+        use cosmiczap_engine::list_nav::Step;
         let mut app = app();
         let ctx = egui::Context::default();
         let chat = "fixture@s.whatsapp.net";
@@ -29670,7 +29662,7 @@ mod tests {
         ctx.set_request_repaint_callback(move |_| {
             wakes_cb.fetch_add(1, Ordering::Release);
         });
-        app.waker.attach(&ctx);
+        crate::app::host::attach_demo_waker(&app.waker, &ctx);
 
         // With no cached picture paths, no background worker is spawned.
         let t0 = app.pictures_checked + PICTURE_CHECK;
@@ -32740,7 +32732,7 @@ mod name_tests {
         let ctx = egui::Context::default();
         app.status_composing = true;
         app.status_text = "What a day".into();
-        let background = crate::ui::updates::BACKGROUNDS[0];
+        let background = crate::model::BACKGROUNDS[0];
         let post = || Action::PostStatusText {
             text: "What a day".into(),
             background,

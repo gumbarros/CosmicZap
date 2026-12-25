@@ -349,7 +349,7 @@ impl Account {
             status_videos_asked: std::collections::HashSet::new(),
             status_composing: false,
             status_text: String::new(),
-            status_background: crate::ui::updates::BACKGROUNDS[0],
+            status_background: crate::model::BACKGROUNDS[0],
             status_image: None,
             status_caption: String::new(),
             status_posting: None,

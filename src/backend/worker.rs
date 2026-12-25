@@ -21472,7 +21472,7 @@ mod tests {
             include_str!("../archive/encryption.rs"),
             include_str!("sticker_import.rs"),
             include_str!("sticker_maker.rs"),
-            include_str!("picture_edit.rs"),
+            include_str!("../../crates/engine/src/picture_edit.rs"),
             include_str!("sticker_store.rs"),
         ] {
             for literal in literals(source) {
