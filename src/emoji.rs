@@ -16,7 +16,7 @@ use egui::{Pos2, Rect, TextFormat};
 pub use fastframe_emoji::{PLACEHOLDER, only_emoji};
 
 /// Noto Color Emoji, behind the platform's font.
-const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji.ttf");
+pub const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji.ttf");
 
 /// The newest emoji version the bundled font draws in full (Noto Color
 /// Emoji 2.057 has Emoji 18.0). Raise it with the font: a test checks that

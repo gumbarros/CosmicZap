@@ -299,12 +299,14 @@ pub fn bubble(own: bool, highlighted: bool) -> theme::Container<'static> {
     })
 }
 
+const EMOJI: &str = "Noto Color Emoji";
+
 /// Puts the colour emoji font ahead of the text fonts that hold a few emoji
 /// of their own, or those few would be drawn in black and white. Runs before
 /// any text is shaped.
 pub fn prefer_colour_emoji() {
     use cosmic::iced::advanced::graphics::text::{
-        cosmic_text::{Fallback, FontSystem, PlatformFallback},
+        cosmic_text::{self, Fallback, FontSystem, PlatformFallback},
         font_system,
     };
     #[derive(Debug)]
@@ -313,7 +315,7 @@ pub fn prefer_colour_emoji() {
         fn common_fallback(&self) -> &[&'static str] {
             &[
                 "Noto Sans",
-                "Noto Color Emoji",
+                EMOJI,
                 "DejaVu Sans",
                 "FreeSans",
                 "Noto Sans Mono",
@@ -335,7 +337,19 @@ pub fn prefer_colour_emoji() {
     };
     let system = system.raw();
     let locale = system.locale().to_owned();
-    let fonts = system.db().clone();
+    let mut fonts = system.db().clone();
+    // The shipped font knows the newest emoji, which the desktop's may not.
+    let older: Vec<_> = fonts
+        .faces()
+        .filter(|face| face.families.iter().any(|(name, _)| name == EMOJI))
+        .map(|face| face.id)
+        .collect();
+    for face in older {
+        fonts.remove_face(face);
+    }
+    fonts.load_font_source(cosmic_text::fontdb::Source::Binary(std::sync::Arc::new(
+        cosmiczap_core::emoji::BUNDLED,
+    )));
     *system = FontSystem::new_with_locale_and_db_and_fallback(locale, fonts, EmojiFirst);
 }
 
@@ -465,5 +479,43 @@ impl Clears for widget::TextInput<'_, Message> {
         } else {
             self.on_clear(press)
         }
+    }
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use cosmic::iced::advanced::graphics::text::{
+        cosmic_text::{Attrs, Buffer, Metrics, Shaping},
+        font_system,
+    };
+
+    /// Signs the text font has too, which it draws as text.
+    const SIGNS: [char; 6] = ['‼', '⁉', '©', '®', '™', 'ℹ'];
+
+    #[test]
+    fn every_emoji_offered_has_a_picture() {
+        super::prefer_colour_emoji();
+        let mut system = font_system().write().unwrap();
+        let system = system.raw();
+        let mut missing = Vec::new();
+        let mut buffer = Buffer::new(system, Metrics::new(16.0, 20.0));
+        for emoji in cosmiczap_core::emoji::catalogue() {
+            buffer.set_text(emoji.as_str(), &Attrs::new(), Shaping::Advanced, None);
+            buffer.shape_until_scroll(system, false);
+            let sign = emoji.as_str().starts_with(SIGNS);
+            let drawn = buffer.layout_runs().all(|run| {
+                run.glyphs.iter().all(|glyph| {
+                    glyph.glyph_id != 0
+                        && (sign
+                            || system.db().face(glyph.font_id).is_some_and(|face| {
+                                face.families.iter().any(|(name, _)| name == super::EMOJI)
+                            }))
+                })
+            });
+            if !drawn {
+                missing.push(emoji.as_str());
+            }
+        }
+        assert!(missing.is_empty(), "{}: {missing:?}", missing.len());
     }
 }
