@@ -741,7 +741,7 @@ fn transcript<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
         .as_ref()
         .filter(|(selected, _)| *selected == chat.id)
         .map(|(_, selected)| selected.as_slice());
-    let now = model.ctx.input(|input| input.time);
+    let now = model.host.time();
     let flashing = app
         .jump_highlight
         .as_ref()
@@ -1029,9 +1029,7 @@ fn scrolled(model: &mut Model, offset: f32, view: f32, content: f32) -> Task {
         return Task::none();
     }
     state.scrolled = Some(Instant::now());
-    model
-        .ctx
-        .request_repaint_after(DATE_HOLD + Duration::from_millis(30));
+    let _ = model.wake.send(DATE_HOLD + Duration::from_millis(30));
     find_day(model)
 }
 
@@ -1092,7 +1090,7 @@ pub fn settle(model: &mut Model) -> Task {
 
 /// Turns what the core wants in view into a place to go.
 fn follow(model: &mut Model, chat: &str) {
-    let time = model.ctx.input(|input| input.time);
+    let time = model.host.time();
     let app = &mut model.app;
     let state = &mut model.transcript;
     // The account's field itself, so the window's can change beside it.
@@ -1162,9 +1160,7 @@ fn follow(model: &mut Model, chat: &str) {
         if left <= 0.0 {
             app.jump_highlight = None;
         } else {
-            model
-                .ctx
-                .request_repaint_after(Duration::from_secs_f64(left + 0.05));
+            let _ = model.wake.send(Duration::from_secs_f64(left + 0.05));
         }
     }
 }

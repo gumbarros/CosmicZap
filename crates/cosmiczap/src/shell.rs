@@ -9,7 +9,6 @@ use cosmic::{Application, ApplicationExt as _, theme};
 use cosmiczap_core::app::App;
 use cosmiczap_core::app::host::{self, HostInput, WindowCommand};
 use cosmiczap_core::backend::Waker;
-use cosmiczap_core::egui;
 use cosmiczap_core::model::Action;
 use futures_util::SinkExt as _;
 use tokio::sync::mpsc;
@@ -52,9 +51,9 @@ type ThemeKey = (
     cosmiczap_core::theme::Palette,
 );
 
-fn new_context(wake: &mpsc::UnboundedSender<Duration>) -> egui::Context {
+fn new_host(waker: &Waker, wake: &mpsc::UnboundedSender<Duration>) -> host::Host {
     let wake = wake.clone();
-    host::context(move |delay| {
+    host::Host::new(waker, move |delay| {
         let _ = wake.send(delay);
     })
 }
@@ -163,16 +162,15 @@ impl Application for Shell {
 
     fn init(mut core: Core, flags: Flags) -> (Self, Task) {
         let (wake, wakes) = mpsc::unbounded_channel();
-        let ctx = new_context(&wake);
+        let host = new_host(&flags.waker, &wake);
         core.window.use_template = true;
         core.window.show_maximize = true;
         let window = (!flags.start_hidden)
             .then(|| core.main_window_id())
             .flatten();
-        let mut model = Model::new(flags.app, ctx.clone());
-        flags.waker.attach(&ctx);
+        let mut model = Model::new(flags.app, host, wake.clone());
         if window.is_some() {
-            model.app.attach(&ctx);
+            model.host.attach(&mut model.app);
         }
         let mut shell = Self {
             core,
@@ -359,8 +357,7 @@ impl Shell {
             user_input,
             dark: Some(theme::is_dark()),
         };
-        let ctx = self.model.ctx.clone();
-        let output = self.model.app.host_frame(&ctx, input);
+        let output = self.model.app.host_frame(&self.model.host, input);
         let mut tasks = Vec::new();
         if let Some(text) = output.copied {
             tasks.push(cosmic::iced::clipboard::write(text));
@@ -460,8 +457,7 @@ impl Shell {
     /// Runs the core while no window is open.
     fn headless(&mut self) -> Task {
         use cosmiczap_core::app::host::Headless;
-        let ctx = self.model.ctx.clone();
-        match self.model.app.host_headless(&ctx) {
+        match self.model.app.host_headless(&self.model.host) {
             Headless::Wait => Task::none(),
             Headless::WaitFor(delay) => {
                 let _ = self.wake.send(delay);
@@ -477,11 +473,9 @@ impl Shell {
 
     fn open(&mut self) -> Task {
         // The core ties clocks and handles to a window's context.
-        let ctx = new_context(&self.wake);
-        self.waker.attach(&ctx);
-        self.model.ctx = ctx.clone();
-        self.model.frames.clear();
-        self.model.app.attach(&ctx);
+        self.model.host = new_host(&self.waker, &self.wake);
+        self.model.reset_media();
+        self.model.host.attach(&mut self.model.app);
         let (id, open) = window::open(crate::window_settings(&self.model.app.settings));
         self.core.set_main_window_id(Some(id));
         self.window = Some(id);

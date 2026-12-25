@@ -644,7 +644,7 @@ pub fn settle(model: &mut Model) -> Task {
                     (width.max(height) <= &1024
                         && rgba.len() == width.checked_mul(*height)?.checked_mul(4)?)
                     .then(|| {
-                        Arc::new(cosmiczap_core::egui::ColorImage::from_rgba_unmultiplied(
+                        Arc::new(cosmiczap_core::ColorImage::from_rgba_unmultiplied(
                             [*width, *height],
                             rgba,
                         ))

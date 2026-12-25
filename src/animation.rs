@@ -441,13 +441,23 @@ pub enum Start {
 /// Decodes `path` on a thread, every frame when `all` and otherwise only the
 /// poster, and delivers the result to `inbox`.
 pub fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) -> Start {
+    let ctx = ctx.clone();
+    start_decode_with(inbox, path, all, move || ctx.request_repaint())
+}
+
+/// Deliver to a caller-owned inbox and wake its event loop after unlocking it.
+pub fn start_decode_with(
+    inbox: &Inbox,
+    path: &Path,
+    all: bool,
+    wake: impl FnOnce() + Send + 'static,
+) -> Start {
     if DECODING.load(std::sync::atomic::Ordering::Acquire) >= MAX_DECODERS {
         return Start::Busy;
     }
     DECODING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let slot = DecodeSlot;
     let file = path.to_path_buf();
-    let ctx = ctx.clone();
     let inbox = inbox.clone();
     let limit = if all { MAX_FRAMES } else { 1 };
     let spawned = std::thread::Builder::new()
@@ -463,7 +473,7 @@ pub fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) 
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push((file, decoded, all));
-            ctx.request_repaint();
+            wake();
         });
     if spawned.is_err() {
         return Start::Failed;

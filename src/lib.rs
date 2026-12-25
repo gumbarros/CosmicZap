@@ -70,5 +70,5 @@ pub mod video_rate;
 pub mod voice;
 pub mod wallpaper;
 
-/// The headless context the application keeps its clocks in.
-pub use egui;
+/// Pixel formats shared by the existing media decoders and palette.
+pub use egui::{Color32, ColorImage};

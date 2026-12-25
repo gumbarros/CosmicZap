@@ -11,7 +11,7 @@ use cosmiczap_core::model::Delivery;
 use cosmiczap_core::settings::ThemeChoice;
 use cosmiczap_core::theme::Palette;
 
-pub fn color(value: cosmiczap_core::egui::Color32) -> Color {
+pub fn color(value: cosmiczap_core::Color32) -> Color {
     let [r, g, b, a] = value.to_srgba_unmultiplied();
     Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
 }

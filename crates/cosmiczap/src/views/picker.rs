@@ -640,16 +640,12 @@ fn pages<'a>(model: &Model, key: &'static str, previous: bool, next: bool) -> El
 }
 
 /// Keep only the currently hovered animation in the picker.
-type Animation = (
+pub(crate) type Animation = (
     PathBuf,
     Instant,
-    Option<Arc<Vec<(Arc<cosmiczap_core::egui::ColorImage>, Duration)>>>,
+    Option<Arc<Vec<(Arc<cosmiczap_core::ColorImage>, Duration)>>>,
 );
 const ANIMATION_FRAME: &str = "picker.animation.frame";
-
-fn animation_key() -> cosmiczap_core::egui::Id {
-    cosmiczap_core::egui::Id::unique("cosmic-picker-animation")
-}
 
 fn load_animation(path: PathBuf) -> Message {
     edit_task("load sticker or GIF preview", move |model| {
@@ -659,15 +655,13 @@ fn load_animation(path: PathBuf) -> Message {
 
 pub(super) fn animate(model: &mut Model, path: &Path) -> Task {
     if model
-        .ctx
-        .data(|data| data.get_temp::<Animation>(animation_key()))
+        .picker_animation
+        .as_ref()
         .is_some_and(|(active, _, _)| active == path)
     {
         return Task::none();
     }
-    model.ctx.data_mut(|data| {
-        data.insert_temp::<Animation>(animation_key(), (path.to_owned(), Instant::now(), None))
-    });
+    model.picker_animation = Some((path.to_owned(), Instant::now(), None));
     model.frames.remove(ANIMATION_FRAME);
     let path = path.to_owned();
     let account = model.app.account().id.clone();
@@ -692,18 +686,13 @@ pub(super) fn animate(model: &mut Model, path: &Path) -> Task {
         move |(path, frames)| {
             let account = account.clone();
             cosmic::Action::App(edit("keep picker animation", move |model| {
-                if model.app.account().id == account {
-                    model.ctx.data_mut(|data| {
-                        if data
-                            .get_temp::<Animation>(animation_key())
-                            .is_some_and(|(active, _, _)| active == path)
-                        {
-                            data.insert_temp::<Animation>(
-                                animation_key(),
-                                (path.clone(), Instant::now(), frames.clone()),
-                            );
-                        }
-                    });
+                if model.app.account().id == account
+                    && model
+                        .picker_animation
+                        .as_ref()
+                        .is_some_and(|(active, _, _)| active == &path)
+                {
+                    model.picker_animation = Some((path.clone(), Instant::now(), frames.clone()));
                 }
             }))
         },
@@ -711,9 +700,7 @@ pub(super) fn animate(model: &mut Model, path: &Path) -> Task {
 }
 
 pub(super) fn animated(model: &Model, path: &Path) -> Option<w::image::Handle> {
-    let (active, _, _) = model
-        .ctx
-        .data(|data| data.get_temp::<Animation>(animation_key()))?;
+    let (active, _, _) = model.picker_animation.as_ref()?;
     (active == path)
         .then(|| model.frames.get(ANIMATION_FRAME))
         .flatten()
@@ -734,14 +721,10 @@ fn media_tile<'a>(model: &Model, path: Option<&Path>, side: f32) -> Element<'a> 
 pub fn settle(model: &mut Model) -> Task {
     if model.app.picker.is_none() && model.app.sticker_view.is_none() {
         model.frames.remove(ANIMATION_FRAME);
-        model
-            .ctx
-            .data_mut(|data| data.remove::<Animation>(animation_key()));
+        model.picker_animation = None;
     }
-    if let Some((_, started, Some(frames))) = model
-        .ctx
-        .data(|data| data.get_temp::<Animation>(animation_key()))
-    {
+    if let Some((_, started, Some(frames))) = &model.picker_animation {
+        let frames = Arc::clone(frames);
         let total: u128 = frames
             .iter()
             .map(|(_, delay)| delay.as_millis().max(16))
@@ -754,9 +737,7 @@ pub fn settle(model: &mut Model) -> Task {
                 if end > at {
                     model.keep_frame(ANIMATION_FRAME, image);
                     if frames.len() > 1 && model.focused {
-                        model
-                            .ctx
-                            .request_repaint_after(Duration::from_millis((end - at) as u64));
+                        let _ = model.wake.send(Duration::from_millis((end - at) as u64));
                     }
                     break;
                 }

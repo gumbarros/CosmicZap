@@ -13,8 +13,10 @@ use std::sync::Arc;
 use cosmic::iced::{Size, keyboard, window};
 use cosmic::widget::{self, text_editor};
 use cosmiczap_core::app::App;
-use cosmiczap_core::egui;
+use cosmiczap_core::app::host::Host;
 use cosmiczap_core::model::Action;
+use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
 
 pub type Element<'a> = cosmic::Element<'a, Message>;
 pub type Task = cosmic::app::Task<Message>;
@@ -88,7 +90,11 @@ pub fn edit_task(
 pub struct Model {
     pub app: App,
     /// The core's clocks and focus requests. Never painted.
-    pub ctx: egui::Context,
+    pub host: Host,
+    pub wake: UnboundedSender<Duration>,
+    pub animations: crate::views::message::Animations,
+    pub picker_animation: Option<crate::views::picker::Animation>,
+    pub rendered: Option<crate::views::picture_editor::Rendered>,
     pub size: Size,
     pub focused: bool,
     pub maximized: bool,
@@ -137,10 +143,14 @@ pub struct Frame {
 }
 
 impl Model {
-    pub fn new(app: App, ctx: egui::Context) -> Self {
+    pub fn new(app: App, host: Host, wake: UnboundedSender<Duration>) -> Self {
         Self {
             app,
-            ctx,
+            host,
+            wake,
+            animations: Default::default(),
+            picker_animation: None,
+            rendered: None,
             size: Size::new(1100.0, 760.0),
             focused: true,
             maximized: false,
@@ -236,8 +246,17 @@ impl Model {
         }
     }
 
+    /// A replaced window or account must not consume the old decoder inbox.
+    pub fn reset_media(&mut self) {
+        self.animations = Default::default();
+        self.picker_animation = None;
+        self.rendered = None;
+        self.frames.clear();
+    }
+
     /// Forgets pictures, which belong to one account.
     pub fn forget_pictures(&mut self) {
+        self.reset_media();
         self.pictures.clear();
         self.pictures_full.clear();
     }
@@ -256,7 +275,7 @@ impl Model {
 
     /// Keeps a drawn picture for a frame of pixels, uploading it only when
     /// the pixels are not the ones already kept.
-    pub fn keep_frame(&mut self, name: &str, image: &Arc<egui::ColorImage>) {
+    pub fn keep_frame(&mut self, name: &str, image: &Arc<cosmiczap_core::ColorImage>) {
         let source = Arc::as_ptr(image) as usize;
         if self
             .frames

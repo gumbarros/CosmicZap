@@ -84,7 +84,7 @@ fn report_caret(model: &Model) {
     let anchor = cursor
         .selection
         .map_or(caret, |anchor| character(&model.composer_text, anchor));
-    App::set_composer_selection(&model.ctx, anchor, caret);
+    App::set_composer_selection(&model.host, anchor, caret);
 }
 
 fn set_text(model: &mut Model, text: &str, anchor: usize, caret: usize) {
@@ -456,17 +456,17 @@ pub fn paste() -> Message {
 }
 
 fn take_paste(model: &mut Model, pasted: Option<Pasted>) {
-    let ctx = model.ctx.clone();
+    let ctx = &model.host;
     match pasted {
         Some(Pasted::Files(paths)) => {
-            model.app.host_stage_files(&ctx, paths);
+            model.app.host_stage_files(ctx, paths);
         }
         Some(Pasted::Picture(bytes)) => {
-            model.app.host_stage_picture(&ctx, &bytes);
+            model.app.host_stage_picture(ctx, &bytes);
         }
         Some(Pasted::Text(text)) => insert(model, &text),
         None => {
-            if let Some(text) = model.app.host_paste(&ctx) {
+            if let Some(text) = model.app.host_paste(ctx) {
                 insert(model, &text);
             }
         }
@@ -1276,7 +1276,7 @@ pub fn settle(model: &mut Model) -> Task {
         model.history.record(&model.composer_text, before, false);
         let text = model.app.composer.clone();
         let end = text.chars().count();
-        let (anchor, caret) = App::composer_selection(&model.ctx).unwrap_or((end, end));
+        let (anchor, caret) = App::composer_selection(&model.host).unwrap_or((end, end));
         set_text(model, &text, anchor.min(end), caret.min(end));
         report_caret(model);
     }
@@ -1284,7 +1284,7 @@ pub fn settle(model: &mut Model) -> Task {
     app.emoji_list_shown = app.emoji_start.is_some();
     if app.recording.is_some() {
         // The clock and the levels move without anyone touching the window.
-        model.ctx.request_repaint_after(Duration::from_millis(80));
+        let _ = model.wake.send(Duration::from_millis(80));
     }
     let app = &mut model.app;
     let writable = app.current_chat().is_some_and(Chat::can_send) && app.chat_view();

@@ -45,12 +45,33 @@ pub struct HostOutput {
     pub wake_after: Option<Duration>,
 }
 
-/// A context nobody paints. One lives as long as its window, and one without a
-/// window serves [`App::host_headless`].
-pub fn context(wake: impl Fn(Duration) + Send + Sync + 'static) -> egui::Context {
-    let ctx = egui::Context::default();
-    ctx.set_request_repaint_callback(move |info| wake(info.delay));
-    ctx
+/// The compatibility state for one window, including its time origin.
+/// Frontends own their view state and schedule their own deadlines.
+pub struct Host {
+    context: egui::Context,
+}
+
+impl Host {
+    pub fn new(
+        waker: &crate::backend::Waker,
+        wake: impl Fn(Duration) + Send + Sync + 'static,
+    ) -> Self {
+        let context = egui::Context::default();
+        let wake = std::sync::Arc::new(wake);
+        let events = wake.clone();
+        waker.listen(move |delay| events(delay));
+        context.set_request_repaint_callback(move |info| wake(info.delay));
+        Self { context }
+    }
+
+    pub fn attach(&self, app: &mut App) {
+        app.attach(&self.context);
+    }
+
+    /// Jump highlights must use the same clock as the core that starts them.
+    pub fn time(&self) -> f64 {
+        self.context.input(|input| input.time)
+    }
 }
 
 impl App {
@@ -61,13 +82,13 @@ impl App {
     }
 
     /// Runs one frame for an open window.
-    pub fn host_frame(&mut self, ctx: &egui::Context, input: HostInput) -> HostOutput {
+    pub fn host_frame(&mut self, host: &Host, input: HostInput) -> HostOutput {
+        let ctx = &host.context;
         let raw = raw_input(&input);
-        let output = ctx.run_ui(raw, |ui| {
-            let ctx = ui.ctx().clone();
-            self.background_frame(&ctx);
-            self.window_logic(&ctx);
-            self.host_window(&ctx, &input);
+        let output = ctx.run_pass(raw, |ctx| {
+            self.background_frame(ctx);
+            self.window_logic(ctx);
+            self.host_window(ctx, &input);
         });
         // The window is up: the accounts, one just added included, may connect.
         self.start_backends();
@@ -76,7 +97,8 @@ impl App {
 
     /// Runs one frame while no window is open. Says whether to stay hidden,
     /// open a window, or quit.
-    pub fn host_headless(&mut self, ctx: &egui::Context) -> fastframe_shell::Headless {
+    pub fn host_headless(&mut self, host: &Host) -> fastframe_shell::Headless {
+        let ctx = &host.context;
         let mut answer = fastframe_shell::Headless::Wait;
         let input = HostInput {
             focused: false,
@@ -86,8 +108,8 @@ impl App {
             user_input: false,
             dark: None,
         };
-        let output = ctx.run_ui(raw_input(&input), |ui| {
-            answer = fastframe_shell::Resident::headless_frame(self, &ui.ctx().clone());
+        let output = ctx.run_pass(raw_input(&input), |ctx| {
+            answer = fastframe_shell::Resident::headless_frame(self, ctx);
         });
         collect(output);
         answer
@@ -96,14 +118,16 @@ impl App {
     /// The composer's selection in characters: where it is anchored and where
     /// the caret is. The core keeps it in its context, where the actions that
     /// insert and format text look for it.
-    pub fn composer_selection(ctx: &egui::Context) -> Option<(usize, usize)> {
+    pub fn composer_selection(host: &Host) -> Option<(usize, usize)> {
+        let ctx = &host.context;
         let range = egui::TextEdit::load_state(ctx, composer_id())?
             .cursor
             .char_range()?;
         Some((range.secondary.index.0, range.primary.index.0))
     }
 
-    pub fn set_composer_selection(ctx: &egui::Context, anchor: usize, caret: usize) {
+    pub fn set_composer_selection(host: &Host, anchor: usize, caret: usize) {
+        let ctx = &host.context;
         let mut state = egui::TextEdit::load_state(ctx, composer_id()).unwrap_or_default();
         let range = egui::text::CCursorRange::two(
             egui::text::CCursor::new(anchor),
@@ -127,11 +151,8 @@ impl App {
     }
 
     /// Stages files from the clipboard. `false` when the open chat takes none.
-    pub fn host_stage_files(
-        &mut self,
-        ctx: &egui::Context,
-        paths: Vec<std::path::PathBuf>,
-    ) -> bool {
+    pub fn host_stage_files(&mut self, host: &Host, paths: Vec<std::path::PathBuf>) -> bool {
+        let ctx = &host.context;
         let staged = !paths.is_empty() && self.can_stage();
         if staged {
             self.stage_clipboard(ctx, super::ClipboardPaste::Files(paths));
@@ -141,7 +162,8 @@ impl App {
 
     /// Stages an encoded picture from the clipboard, read within the limits
     /// every picture from outside is read with.
-    pub fn host_stage_picture(&mut self, ctx: &egui::Context, encoded: &[u8]) -> bool {
+    pub fn host_stage_picture(&mut self, host: &Host, encoded: &[u8]) -> bool {
+        let ctx = &host.context;
         if !self.can_stage() {
             return false;
         }
@@ -162,7 +184,8 @@ impl App {
 
     /// Pastes as the core reads the clipboard, for a window system that hands
     /// the window nothing: stages files or a picture, else returns the text.
-    pub fn host_paste(&mut self, ctx: &egui::Context) -> Option<String> {
+    pub fn host_paste(&mut self, host: &Host) -> Option<String> {
+        let ctx = &host.context;
         if self.app_lock.is_locked() {
             return None;
         }
@@ -305,10 +328,20 @@ mod tests {
     }
 
     #[test]
+    fn selection_is_local_to_the_window() {
+        let waker = crate::backend::Waker::default();
+        let old = Host::new(&waker, |_| {});
+        App::set_composer_selection(&old, 7, 2);
+        assert_eq!(App::composer_selection(&old), Some((7, 2)));
+        let new = Host::new(&waker, |_| {});
+        assert_eq!(App::composer_selection(&new), None);
+    }
+
+    #[test]
     fn a_frame_applies_queued_actions_without_drawing() {
         let (_root, mut app, _events) = app();
-        let ctx = context(|_| {});
-        app.attach(&ctx);
+        let ctx = Host::new(&app.waker, |_| {});
+        ctx.attach(&mut app);
         app.actions.push(Action::Open(Page::Settings));
         app.host_frame(&ctx, input());
         assert_eq!(app.page, Page::Settings);
@@ -322,8 +355,8 @@ mod tests {
         let (_root, mut app, _events) = app();
         let (backend, mut started) = crate::backend::Backend::detached_with_startup();
         app.accounts[0].backend = backend;
-        let ctx = context(|_| {});
-        app.attach(&ctx);
+        let ctx = Host::new(&app.waker, |_| {});
+        ctx.attach(&mut app);
         assert!(started.try_recv().is_err(), "not before a frame");
         app.host_frame(&ctx, input());
         assert_eq!(started.try_recv(), Ok(()));
@@ -332,8 +365,8 @@ mod tests {
     #[test]
     fn copied_text_and_quit_reach_the_window() {
         let (_root, mut app, _events) = app();
-        let ctx = context(|_| {});
-        app.attach(&ctx);
+        let ctx = Host::new(&app.waker, |_| {});
+        ctx.attach(&mut app);
         app.actions.push(Action::CopyText("hello".into()));
         assert_eq!(
             app.host_frame(&ctx, input()).copied.as_deref(),

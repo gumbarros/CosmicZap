@@ -80,9 +80,9 @@ pub(super) fn settle(model: &mut Model) -> Task {
         return Task::none();
     }
     if let Some(wait) = lock.wait_left() {
-        model
-            .ctx
-            .request_repaint_after(wait.min(std::time::Duration::from_millis(250)));
+        let _ = model
+            .wake
+            .send(wait.min(std::time::Duration::from_millis(250)));
     }
     if model.values.insert(PASSWORD, String::new()).is_none() {
         widget::text_input::focus(Id::new(PASSWORD))

@@ -2079,8 +2079,23 @@ pub enum Unsent {
     Gif,
 }
 
-/// Cross-thread window wake handle: repaints whichever window exists.
-pub use fastframe_shell::Waker;
+mod waker;
+pub use waker::Waker;
+
+// The original offline harness still observes requests through a test window.
+#[cfg(any(test, feature = "demo"))]
+impl Waker {
+    pub(crate) fn attach(&self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.listen(move |delay| {
+            if delay.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        });
+    }
+}
 
 /// UI handle to the backend runtime.
 pub struct Backend {
