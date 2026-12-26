@@ -229,49 +229,11 @@ impl Worker {
             Command::ForwardLimit {
                 from_chat,
                 messages,
-            } => {
-                let limit = self.forward_limit(&from_chat, &messages);
-                self.emit(Event::ForwardLimit {
-                    from_chat,
-                    messages,
-                    limit,
-                });
-            }
-            // Stores the open chat's unsent text, or clears it when empty.
-            Command::SaveDraft { chat, text } => {
-                let at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_secs() as i64)
-                    .unwrap_or_default();
-                if let Err(error) = self.archive.set_draft(&chat, &text, at) {
-                    eprintln!("draft not stored: {error}");
-                }
-            }
-            Command::Composing { chat, composing } => {
-                let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
-                    return;
-                };
-                tokio::spawn(async move {
-                    let result = if composing {
-                        client.chatstate().send_composing(&jid).await
-                    } else {
-                        client.chatstate().send_paused(&jid).await
-                    };
-                    if let Err(error) = result {
-                        log::debug!("chat state not sent: {error}");
-                    }
-                });
-            }
+            } => self.emit_forward_limit(from_chat, messages),
+            Command::SaveDraft { chat, text } => self.save_draft(chat, text),
+            Command::Composing { chat, composing } => self.send_composing(chat, composing),
             Command::MarkRead { chat, receipts } => self.mark_read(chat, receipts),
-            Command::MarkUnread(chat) => match self.archive.mark_unread(&chat) {
-                Ok(marked) => {
-                    self.emit_chat(&chat);
-                    if marked {
-                        self.pump_read_sync();
-                    }
-                }
-                Err(error) => self.emit(Event::Error(error.to_string())),
-            },
+            Command::MarkUnread(chat) => self.mark_unread(chat),
             Command::WatchReceipts(watch) => {
                 self.receipts_watch = watch;
                 self.emit_receipts();
@@ -280,34 +242,12 @@ impl Worker {
                 chat,
                 through,
                 success,
-            } => {
-                if !self
-                    .read_sync
-                    .finish(&chat, through, success, Instant::now())
-                {
-                    return;
-                }
-                if success {
-                    let _ = self.archive.finish_read_sync(&chat, through);
-                    self.pump_read_sync();
-                }
-            }
+            } => self.read_sync_finished(chat, through, success),
             Command::UnreadSyncFinished {
                 chat,
                 marked_at,
                 success,
-            } => {
-                if !self
-                    .read_sync
-                    .finish_unread(&chat, marked_at, success, Instant::now())
-                {
-                    return;
-                }
-                if success {
-                    let _ = self.archive.finish_unread_sync(&chat, marked_at);
-                    self.pump_read_sync();
-                }
-            }
+            } => self.unread_sync_finished(chat, marked_at, success),
             Command::LoadChat { chat, before } => self.load_chat(chat, before),
             Command::SetChatExportAllowed(allowed) => {
                 self.chat_export.allowed = allowed;
@@ -361,56 +301,9 @@ impl Worker {
                 generation,
                 session,
                 result,
-            } => {
-                if self.star_session != session
-                    || self
-                        .star_generation
-                        .get(&(chat.clone(), message.clone()))
-                        .copied()
-                        != Some(generation)
-                {
-                    return;
-                }
-                if let Err(error) = &result {
-                    self.emit(Event::Error(error.clone()));
-                } else {
-                    // Only a confirmed star reaches the archive, so the list
-                    // never claims something WhatsApp refused. The time is the
-                    // moment of this answer: an older phone event cannot undo it.
-                    let written =
-                        self.archive
-                            .set_star(&chat, &message, starred, crate::util::now(), false);
-                    match written {
-                        Ok(true) => self.emit(Event::StarChanged {
-                            chat,
-                            message,
-                            starred,
-                            local: true,
-                        }),
-                        Ok(false) => {}
-                        Err(error) => self.emit(Event::Error(error.to_string())),
-                    }
-                }
-            }
+            } => self.star_answered(chat, message, starred, generation, session, result),
             Command::ListChatShared { chat, request } => self.load_chat_media(chat, request),
-            Command::EnsureChat { chat, name } => {
-                let is_new = self.archive.chat(&chat).ok().flatten().is_none();
-                if let Err(error) = self.archive.ensure_chat(&chat, &name) {
-                    log::warn!("could not create the chat: {error}");
-                } else if is_new
-                    && ChatKind::from_id(&chat) == ChatKind::Direct
-                    && let Some(expiration) = self.default_ephemeral_expiration()
-                {
-                    let timestamp = self
-                        .archive
-                        .meta("default_ephemeral_setting_timestamp")
-                        .ok()
-                        .flatten()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or_default();
-                    let _ = self.archive.set_ephemeral(&chat, expiration, timestamp);
-                }
-            }
+            Command::EnsureChat { chat, name } => self.open_chat_row(chat, name),
             Command::Download {
                 manual,
                 card,
@@ -459,59 +352,15 @@ impl Worker {
                 chat,
                 id,
                 outcome,
-            } => {
-                if generation != self.privacy_generation {
-                    return;
-                }
-                self.message_removals_in_flight
-                    .remove(&(chat.clone(), id.clone()));
-                match outcome {
-                    MessageRemovalOutcome::Accepted => {
-                        self.delete_message_here(&chat, &id);
-                    }
-                    MessageRemovalOutcome::Uncertain => self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Could not confirm the deletion. It will be retried after reconnecting",
-                        )
-                        .into_owned(),
-                    )),
-                }
-            }
-            Command::PickFiles { chat, documents } => {
-                let commands = self.commands.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let paths = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Send to WhatsApp"))
-                        .pick_files()
-                        .unwrap_or_default();
-                    let _ = commands.send(Command::Picked {
-                        chat,
-                        paths,
-                        documents,
-                    });
-                });
-            }
+            } => self.message_deleted_for_me(generation, chat, id, outcome),
+            Command::PickFiles { chat, documents } => self.pick_files(chat, documents),
             Command::LoadStorageStats { token } => self.measure_storage(token, false),
             Command::ClearMediaCache { token } => self.measure_storage(token, true),
             Command::StorageMeasured {
                 stats,
                 token,
                 cleared,
-            } => {
-                if cleared {
-                    // The archive forgets the files that are gone, so they
-                    // download again instead of drawing as broken.
-                    self.relocate_media();
-                }
-                self.emit(Event::StorageStats {
-                    stats,
-                    token,
-                    cleared,
-                });
-            }
+            } => self.storage_measured(stats, token, cleared),
             Command::Picked {
                 chat,
                 paths,
@@ -594,34 +443,11 @@ impl Worker {
                 generation,
                 complete,
             } => self.wasa_roots_recovered(generation, complete),
-            Command::ImportStickerUrl { url } => {
-                let commands = self.commands.clone();
-                let packs = self.packs_dir();
-                tokio::task::spawn_blocking(move || {
-                    let result = super::super::sticker_import::import_signal_pack(&url, &packs);
-                    let _ = commands.send(Command::StickerPackImported { result });
-                });
-            }
+            Command::ImportStickerUrl { url } => self.import_sticker_url(url),
             Command::SetLocale(locale) => self.locale = locale,
-            Command::SetProxy(setting) => {
-                crate::proxy::configure(&setting);
-                // Reconnect so the WhatsApp connection uses the new route.
-                if self.handle.is_some() {
-                    self.stop_bot().await;
-                    self.start_bot().await;
-                }
-            }
+            Command::SetProxy(setting) => self.set_proxy(setting).await,
             Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
-            Command::SetDownloadFolder(folder) => {
-                // Interrupted downloads leave hidden staging files behind.
-                if let Some(folder) = &folder
-                    && self.cleaned_download_folders.insert(folder.clone())
-                {
-                    discard_attachment_staging(folder);
-                    download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
-                }
-                self.download_folder = folder;
-            }
+            Command::SetDownloadFolder(folder) => self.set_download_folder(folder),
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
@@ -636,137 +462,13 @@ impl Worker {
                 }
                 self.emit_chat(&chat);
             }
-            Command::PickChatSound(chat) => {
-                let root = crate::sounds::chat_root(&self.dirs.state);
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Choose a notification sound"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Audio"),
-                            &["wav", "mp3", "ogg", "oga"],
-                        )
-                        .pick_file()
-                    {
-                        let result = crate::sounds::import(&path, &root);
-                        let _ = events.send(Event::ChatSoundPicked { chat, result });
-                        waker.wake();
-                    }
-                });
-            }
-            Command::PickDownloadFolder => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(
-                            locale,
-                            "Choose a folder for downloads",
-                        ))
-                        .pick_folder()
-                    {
-                        let _ = events.send(Event::DownloadFolderPicked(path));
-                        waker.wake();
-                    }
-                });
-            }
-            Command::PickWallpaperImage => {
-                let dirs = self.dirs.clone();
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let Some(path) = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Choose a wallpaper image"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Images"),
-                            &["jpg", "jpeg", "png", "webp", "gif"],
-                        )
-                        .pick_file()
-                    else {
-                        return;
-                    };
-                    let result = crate::wallpaper::import(&path, &dirs.state);
-                    let _ = events.send(Event::WallpaperImagePicked(result));
-                    waker.wake();
-                });
-            }
+            Command::PickChatSound(chat) => self.pick_chat_sound(chat),
+            Command::PickDownloadFolder => self.pick_download_folder(),
+            Command::PickWallpaperImage => self.pick_wallpaper_image(),
             Command::RemoveWallpaperImage => crate::wallpaper::remove(&self.dirs.state),
             Command::SetProfile { name, about } => self.set_profile(name, about),
-            Command::PickProfilePicture => {
-                let commands = self.commands.clone();
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let Some(path) = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Choose a profile picture"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Images"),
-                            &["jpg", "jpeg", "png", "webp", "gif"],
-                        )
-                        .pick_file()
-                    else {
-                        return;
-                    };
-                    match profile_picture_jpeg(&path) {
-                        Ok(bytes) => {
-                            let _ = commands.send(Command::SetProfilePicture(bytes));
-                        }
-                        Err(error) => {
-                            let _ = events.send(Event::Error(
-                                crate::i18n::gettext(locale, "Could not use this picture: {error}")
-                                    .replace("{error}", &sticker_failure(locale, &error)),
-                            ));
-                        }
-                    }
-                    waker.wake();
-                });
-            }
-            Command::SetProfilePicture(bytes) => {
-                let Some(client) = self.client.clone() else {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Connect to WhatsApp to change your profile picture.",
-                        )
-                        .into_owned(),
-                    ));
-                    return;
-                };
-                let commands = self.commands.clone();
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-                tokio::spawn(async move {
-                    match client.profile().set_profile_picture(bytes).await {
-                        Ok(_) => {
-                            let _ = commands.send(Command::ProfileSaved {
-                                name: None,
-                                about: None,
-                                picture: true,
-                            });
-                        }
-                        Err(error) => {
-                            let _ = events.send(Event::Error(
-                                crate::i18n::gettext(
-                                    locale,
-                                    "Could not change your profile picture: {error}",
-                                )
-                                .replace("{error}", &error.to_string()),
-                            ));
-                        }
-                    }
-                    waker.wake();
-                });
-            }
+            Command::PickProfilePicture => self.pick_profile_picture(),
+            Command::SetProfilePicture(bytes) => self.set_profile_picture(bytes),
             Command::SetGroupName { chat, name } => self.set_group_name(chat, name),
             Command::SetGroupDescription { chat, description } => {
                 self.set_group_description(chat, description);
@@ -784,43 +486,7 @@ impl Worker {
                 change,
             } => self.change_group_member(chat, member, change),
             Command::GroupManaged { chat, answer } => self.group_managed(chat, answer),
-            Command::PickGroupPicture(chat) => {
-                if !self.may_edit_group(&chat) {
-                    return;
-                }
-                let commands = self.commands.clone();
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let Some(path) = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Choose a group photo"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Images"),
-                            &["jpg", "jpeg", "png", "webp", "gif"],
-                        )
-                        .pick_file()
-                    else {
-                        return;
-                    };
-                    match profile_picture_jpeg(&path) {
-                        Ok(jpeg) => {
-                            let _ = commands.send(Command::SetGroupPicture {
-                                chat,
-                                jpeg: Some(jpeg),
-                            });
-                        }
-                        Err(error) => {
-                            let _ = events.send(Event::Error(
-                                crate::i18n::gettext(locale, "Could not use this picture: {error}")
-                                    .replace("{error}", &sticker_failure(locale, &error)),
-                            ));
-                        }
-                    }
-                    waker.wake();
-                });
-            }
+            Command::PickGroupPicture(chat) => self.pick_group_picture(chat),
             Command::SetGroupPicture { chat, jpeg } => self.set_group_picture(chat, jpeg),
             Command::PickNewGroupPicture => self.pick_new_group_picture(),
             Command::CreateGroup {
@@ -859,135 +525,18 @@ impl Worker {
                 name,
                 about,
                 picture,
-            } => {
-                if let Some(name) = name {
-                    let _ = self.archive.set_meta("me_name", &name);
-                    self.me_name = Some(name);
-                }
-                if let Some(about) = about {
-                    let _ = self.archive.set_meta("me_about", &about);
-                    self.me_about = Some(about).filter(|about| !about.is_empty());
-                }
-                if picture {
-                    let me = self.me();
-                    let _ = std::fs::remove_file(self.avatar_file(&me, false));
-                    let _ = std::fs::remove_file(self.avatar_file(&me, true));
-                    self.fetch_avatar(me.clone(), false, false);
-                    self.fetch_avatar(me, true, false);
-                }
-                self.emit(self.me_event());
-            }
+            } => self.profile_saved(name, about, picture),
             Command::PickNotificationSound { mention, root } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Choose a notification sound"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Audio"),
-                            &["wav", "mp3", "ogg", "oga"],
-                        )
-                        .pick_file()
-                    {
-                        let result = crate::sounds::import(&path, &root);
-                        let _ = events.send(Event::NotificationSoundPicked { mention, result });
-                        waker.wake();
-                    }
-                });
+                self.pick_notification_sound(mention, root)
             }
             Command::AdoptSound {
                 mention,
                 from,
                 root,
-            } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || match crate::sounds::import(&from, &root) {
-                    Ok(to) => {
-                        let _ = events.send(Event::SoundAdopted { mention, from, to });
-                        waker.wake();
-                    }
-                    Err(error) => log::warn!("could not copy a notification sound: {error}"),
-                });
-            }
-            Command::AdoptChatSounds => {
-                let sounds = crate::sounds::external_chat_sounds(&self.archive, &self.dirs.state);
-                if !sounds.is_empty() {
-                    let root = crate::sounds::chat_root(&self.dirs.state);
-                    let commands = self.commands.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let copied = sounds
-                            .into_iter()
-                            .filter_map(|(chat, from)| match crate::sounds::import(&from, &root) {
-                                Ok(to) => Some((chat, from, to)),
-                                Err(error) => {
-                                    log::warn!(
-                                        "could not copy a chat's notification sound: {error}"
-                                    );
-                                    None
-                                }
-                            })
-                            .collect();
-                        let _ = commands.send(Command::ChatSoundsAdopted(copied));
-                    });
-                }
-            }
-            Command::ChatSoundsAdopted(copied) => {
-                // A chat merged under its phone number while its sound was
-                // copied takes the copy there, if it still names the file.
-                let copied = copied
-                    .into_iter()
-                    .map(|(chat, from, to)| (self.canonical_str(&chat), from, to))
-                    .collect();
-                for chat in crate::sounds::apply_adopted(&self.archive, copied) {
-                    self.emit_chat(&chat);
-                }
-            }
-            Command::SaveAttachmentAs { source, name } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-                let save_dir = shared_save_dir();
-
-                tokio::task::spawn_blocking(move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Save attachment"))
-                        .set_file_name(&name);
-                    if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
-                        dialog = dialog.set_directory(start);
-                    }
-                    // Cancelling the dialog saves nothing and says nothing.
-                    let Some(target) = dialog.save_file() else {
-                        return;
-                    };
-                    if let Some(parent) = target.parent() {
-                        note_save_dir(&save_dir, parent);
-                    }
-                    let event = match copy_unless_same_file(&source, &target) {
-                        Ok(()) => Event::Info(
-                            crate::i18n::gettext(locale, "Saved {}").replacen(
-                                "{}",
-                                &target
-                                    .file_name()
-                                    .map_or_else(
-                                        || name.clone(),
-                                        |name| name.to_string_lossy().into_owned(),
-                                    )
-                                    .to_string(),
-                                1,
-                            ),
-                        ),
-                        Err(error) => Event::Error(
-                            crate::i18n::gettext(locale, "Could not save the attachment: {error}")
-                                .replace("{error}", &error.to_string()),
-                        ),
-                    };
-                    let _ = events.send(event);
-                    waker.wake();
-                });
-            }
+            } => self.adopt_sound(mention, from, root),
+            Command::AdoptChatSounds => self.adopt_chat_sounds(),
+            Command::ChatSoundsAdopted(copied) => self.chat_sounds_adopted(copied),
+            Command::SaveAttachmentAs { source, name } => self.save_attachment_as(source, name),
             Command::AttachmentMissing {
                 chat,
                 message,
@@ -998,144 +547,12 @@ impl Worker {
                 chat,
                 message,
                 path,
-            } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let commands = self.commands.clone();
-                let locale = self.locale;
-                tokio::task::spawn_blocking(move || match crate::opener::show_in_folder(&path) {
-                    Ok(()) => {}
-                    Err(crate::opener::RevealError::Missing) => {
-                        let _ = commands.send(Command::AttachmentMissing {
-                            chat,
-                            message,
-                            card: None,
-                            path,
-                        });
-                        let _ = events.send(Event::Error(
-                            crate::i18n::gettext(
-                                locale,
-                                "This file is no longer on this computer. Download it again.",
-                            )
-                            .into_owned(),
-                        ));
-                        waker.wake();
-                    }
-                    Err(crate::opener::RevealError::Other(error)) => {
-                        let _ = events.send(Event::Error(error));
-                        waker.wake();
-                    }
-                });
-            }
-            Command::OpenLog(path) => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = crate::opener::open_or_reveal(locale, &path) {
-                        let _ = events.send(Event::Error(error));
-                        waker.wake();
-                    }
-                });
-            }
-            Command::SaveAttachments { files } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-                let save_dir = shared_save_dir();
-
-                tokio::task::spawn_blocking(move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Save album"));
-                    if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
-                        dialog = dialog.set_directory(start);
-                    }
-                    let Some(folder) = dialog.pick_folder() else {
-                        return;
-                    };
-                    note_save_dir(&save_dir, &folder);
-                    let mut saved = 0usize;
-                    let mut failed = Vec::new();
-                    for (source, name) in files {
-                        match save_album_copy(&source, &folder, &name) {
-                            Ok(_) => saved += 1,
-                            Err(error) => failed.push(format!("{name}: {error}")),
-                        }
-                    }
-                    let saved_words =
-                        crate::i18n::gettext(locale, "Saved {saved} album attachments")
-                            .replace("{saved}", &saved.to_string());
-                    let event = if failed.is_empty() {
-                        Event::Info(saved_words)
-                    } else {
-                        Event::Error(crate::i18n::fill(
-                            &crate::i18n::gettext(
-                                locale,
-                                "{saved} saved; {failed} could not be saved: {names}",
-                            ),
-                            &[
-                                ("saved", &saved.to_string()),
-                                ("failed", &failed.len().to_string()),
-                                ("names", &failed.join("; ")),
-                            ],
-                        ))
-                    };
-                    let _ = events.send(event);
-                    waker.wake();
-                });
-            }
-            Command::PrepareClipboardImage(path) => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = image::open(&path)
-                        .map_err(|error| error.to_string())
-                        .map(|img| {
-                            let rgba = img.to_rgba8();
-                            let (width, height) = rgba.dimensions();
-                            crate::model::DecodedImage {
-                                width: width as usize,
-                                height: height as usize,
-                                bytes: rgba.into_raw(),
-                            }
-                        });
-                    let _ = events.send(Event::ClipboardImage(result));
-                    waker.wake();
-                });
-            }
-            Command::PickStickerPicture => {
-                let commands = self.commands.clone();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let result = match rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Make a sticker"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Pictures"),
-                            &["png", "jpg", "jpeg", "webp", "gif"],
-                        )
-                        .pick_file()
-                    {
-                        Some(path) => std::fs::read(&path)
-                            .map_err(|error| error.to_string())
-                            .and_then(|bytes| super::super::sticker_maker::inspect(&bytes))
-                            .map(|(width, height, transparent)| (path, width, height, transparent)),
-                        // Ignore file-picker cancellation.
-                        None => Err(String::new()),
-                    };
-                    let _ = commands.send(Command::StickerPicturePicked { result });
-                });
-            }
-            Command::StickerPicturePicked { result } => match result {
-                Ok((path, width, height, transparent)) => self.emit(Event::StickerPicture {
-                    path,
-                    width,
-                    height,
-                    transparent,
-                }),
-                Err(error) if error.is_empty() => {}
-                Err(error) => self.emit(Event::Error(sticker_failure(self.locale, &error))),
-            },
+            } => self.show_file_in_folder(chat, message, path),
+            Command::OpenLog(path) => self.open_log(path),
+            Command::SaveAttachments { files } => self.save_attachments(files),
+            Command::PrepareClipboardImage(path) => self.prepare_clipboard_image(path),
+            Command::PickStickerPicture => self.pick_sticker_picture(),
+            Command::StickerPicturePicked { result } => self.sticker_picture_picked(result),
             Command::MakeSticker {
                 source,
                 crop,
@@ -1143,117 +560,36 @@ impl Worker {
                 emojis,
                 chat,
                 quoting,
-            } => {
-                let commands = self.commands.clone();
-                let dir = self.dirs.sticker_cache_dir().join("made");
-                tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(&source)
-                        .map_err(|error| error.to_string())
-                        .and_then(|bytes| {
-                            super::super::sticker_maker::make(&bytes, crop, transparent, &emojis)
-                        })
-                        .and_then(|sticker| {
-                            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-                            let hash = super::super::sticker_store::content_hash(&sticker);
-                            let path = dir.join(format!("{hash}.webp"));
-                            std::fs::write(&path, sticker).map_err(|error| error.to_string())?;
-                            Ok(path)
-                        });
-                    let _ = commands.send(Command::StickerMade {
-                        result,
-                        chat,
-                        quoting,
-                    });
-                });
-            }
+            } => self.make_sticker(source, crop, transparent, emojis, chat, quoting),
             Command::StickerMade {
                 result,
                 chat,
                 quoting,
-            } => match (result, chat) {
-                (Ok(path), Some(chat)) => self.send_sticker(chat, path, quoting),
-                (Ok(path), None) => {
-                    self.favorite_sticker(&path);
-                    self.emit(Event::Info(
-                        crate::i18n::gettext(self.locale, "Added to favorites").into_owned(),
-                    ));
-                }
-                (Err(error), _) => self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "Could not make the sticker: {error}")
-                        .replace("{error}", &sticker_failure(self.locale, &error)),
-                )),
-            },
+            } => self.sticker_made(result, chat, quoting),
             Command::PreparePicturePreview {
                 target,
                 width,
                 height,
                 rgba,
-            } => {
-                let commands = self.commands.clone();
-                tokio::task::spawn_blocking(move || {
-                    let image = super::super::picture_edit::preview(width, height, &rgba);
-                    let _ = commands.send(Command::PicturePreviewReady { target, image });
-                });
-            }
+            } => self.prepare_picture_preview(target, width, height, rgba),
             Command::PicturePreviewReady { target, image } => {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
-            Command::InspectPicture { target, path } => {
-                let commands = self.commands.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(&path)
-                        .map_err(|error| error.to_string())
-                        .and_then(super::super::picture_edit::inspect);
-                    let _ = commands.send(Command::PictureInspected { target, result });
-                });
-            }
+            Command::InspectPicture { target, path } => self.inspect_picture(target, path),
             Command::PictureInspected { target, result } => {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureInspected { target, result });
             }
-            Command::SamplePicture { target, origin } => {
-                let commands = self.commands.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = super::super::picture_edit::sample(&origin);
-                    let _ = commands.send(Command::PictureSampled { target, result });
-                });
-            }
+            Command::SamplePicture { target, origin } => self.sample_picture(target, origin),
             Command::PictureSampled { target, result } => {
                 self.emit(Event::PictureSampled { target, result });
             }
-            Command::ApplyPictureEdit { target, origin } => {
-                let commands = self.commands.clone();
-                let dir = self.dirs.media_cache_dir().join("edited");
-                tokio::task::spawn_blocking(move || {
-                    let result = super::super::picture_edit::write(&origin, &dir);
-                    let _ = commands.send(Command::PictureEdited { target, result });
-                });
-            }
+            Command::ApplyPictureEdit { target, origin } => self.apply_picture_edit(target, origin),
             Command::PictureEdited { target, result } => {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureEdited { target, result });
             }
-            Command::PickStickerArchive => {
-                let commands = self.commands.clone();
-                let packs = self.packs_dir();
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let result = match rfd::FileDialog::new()
-                        .set_title(crate::i18n::gettext(locale, "Add a sticker pack"))
-                        .add_filter(
-                            crate::i18n::gettext(locale, "Sticker packs"),
-                            &["wastickers", "zip"],
-                        )
-                        .pick_file()
-                    {
-                        Some(path) => super::super::sticker_import::import_archive(&path, &packs),
-                        // Ignore file-picker cancellation.
-                        None => Err(String::new()),
-                    };
-                    let _ = commands.send(Command::StickerPackImported { result });
-                });
-            }
+            Command::PickStickerArchive => self.pick_sticker_archive(),
             Command::SaveContact {
                 id,
                 full_name,
@@ -1268,91 +604,14 @@ impl Worker {
                 name,
                 first_name,
                 error,
-            } => {
-                if generation != self.contact_generation {
-                    return;
-                }
-                if let Some(error) = error {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Could not save contact: {error}")
-                            .replace("{error}", &error.to_string()),
-                    ));
-                    return;
-                }
-                let contact = Contact {
-                    id: id.clone(),
-                    full_name: Some(name.clone()),
-                    first_name: first_name.filter(|first| !first.is_empty()),
-                    push_name: None,
-                    // Saved here, through the phone's address book.
-                    saved: true,
-                };
-                if let Err(error) = self.archive.upsert_contact(&contact) {
-                    log::warn!("could not store the contact: {error}");
-                }
-                // Preserve the stored push name during contact updates.
-                let stored = self.archive.contact(&id).ok().flatten().unwrap_or(contact);
-                // Status audiences read the cache, so it learns the contact
-                // is saved now.
-                self.contacts.insert(id.clone(), stored.clone());
-                self.emit(Event::Contacts(vec![stored]));
-                self.emit(Event::Info(
-                    crate::i18n::gettext(self.locale, "Added {name} to contacts")
-                        .replace("{name}", &name.to_string()),
-                ));
-                self.emit_chat(&id);
-            }
+            } => self.contact_saved(generation, id, name, first_name, error),
             Command::NewContact {
                 request,
                 phone,
                 full_name,
                 first_name,
                 to_phone,
-            } => {
-                let Some(phone) = crate::util::international_phone(&phone) else {
-                    self.emit(Event::ContactFailed {
-                        request,
-                        error: "Enter a valid international phone number".to_owned(),
-                    });
-                    return;
-                };
-                let Some(client) = self.client.clone() else {
-                    self.emit(Event::ContactFailed {
-                        request,
-                        error: "Not connected to WhatsApp".to_owned(),
-                    });
-                    return;
-                };
-                let commands = self.commands.clone();
-                let jid = Jid::pn(&phone);
-                let generation = self.contact_generation;
-                tokio::spawn(async move {
-                    // Use WhatsApp's registration check before opening the chat, and open it
-                    // under the number the check answers with, which need not be the one typed.
-                    let registered = client
-                        .contacts()
-                        .is_on_whatsapp(&[jid])
-                        .await
-                        .map(|results| {
-                            results
-                                .iter()
-                                .find(|result| result.is_registered)
-                                .map(|result| {
-                                    registered_number(&phone, &result.jid, result.pn_jid.as_ref())
-                                })
-                        })
-                        .map_err(|_| "Could not check the number. Please try again.".to_owned());
-                    let _ = commands.send(Command::ContactChecked {
-                        generation,
-                        request,
-                        phone,
-                        full_name,
-                        first_name,
-                        to_phone,
-                        registered,
-                    });
-                });
-            }
+            } => self.new_contact(request, phone, full_name, first_name, to_phone),
             Command::ContactChecked {
                 generation,
                 request,
@@ -1365,47 +624,9 @@ impl Worker {
                 if generation != self.contact_generation {
                     return;
                 }
-                let number = match registered {
-                    Ok(Some(number)) => number,
-                    Ok(None) => {
-                        self.emit(Event::ContactFailed {
-                            request,
-                            error: "This number is not on WhatsApp".to_owned(),
-                        });
-                        return;
-                    }
-                    Err(error) => {
-                        self.emit(Event::ContactFailed { request, error });
-                        return;
-                    }
-                };
-                if number != phone {
-                    log::info!("the number typed is registered on WhatsApp in another form");
-                }
-                let id = format!("{number}@s.whatsapp.net");
-                if let Some(full_name) = full_name.clone() {
-                    self.save_contact(id.clone(), full_name, first_name, to_phone);
-                }
-                self.emit(Event::ContactReady {
-                    request,
-                    id,
-                    name: full_name,
-                });
+                self.contact_checked(request, phone, full_name, first_name, to_phone, registered);
             }
-            Command::StickerPackImported { result } => match result {
-                Ok(name) => {
-                    self.emit_stickers();
-                    self.emit(Event::Info(
-                        crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
-                            .replace("{name}", &name.to_string()),
-                    ));
-                }
-                Err(error) if error.is_empty() => self.emit_stickers(),
-                Err(error) => self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
-                        .replace("{error}", &sticker_failure(self.locale, &error)),
-                )),
-            },
+            Command::StickerPackImported { result } => self.sticker_pack_imported(result),
             Command::DeleteStickerPack { dir } => {
                 let root = self.packs_dir();
                 if dir.starts_with(&root) && dir != root && std::fs::remove_dir_all(&dir).is_ok() {

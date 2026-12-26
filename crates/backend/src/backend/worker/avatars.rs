@@ -2,6 +2,80 @@
 
 use super::*;
 
+impl Worker {
+    /// Asks for a new profile picture.
+    pub(super) fn pick_profile_picture(&mut self) {
+        let commands = self.commands.clone();
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let locale = self.locale;
+
+        tokio::task::spawn_blocking(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(crate::i18n::gettext(locale, "Choose a profile picture"))
+                .add_filter(
+                    crate::i18n::gettext(locale, "Images"),
+                    &["jpg", "jpeg", "png", "webp", "gif"],
+                )
+                .pick_file()
+            else {
+                return;
+            };
+            match profile_picture_jpeg(&path) {
+                Ok(bytes) => {
+                    let _ = commands.send(Command::SetProfilePicture(bytes));
+                }
+                Err(error) => {
+                    let _ = events.send(Event::Error(
+                        crate::i18n::gettext(locale, "Could not use this picture: {error}")
+                            .replace("{error}", &sticker_failure(locale, &error)),
+                    ));
+                }
+            }
+            waker.wake();
+        });
+    }
+
+    /// Changes our profile picture on WhatsApp.
+    pub(super) fn set_profile_picture(&mut self, bytes: Vec<u8>) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Connect to WhatsApp to change your profile picture.",
+                )
+                .into_owned(),
+            ));
+            return;
+        };
+        let commands = self.commands.clone();
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let locale = self.locale;
+        tokio::spawn(async move {
+            match client.profile().set_profile_picture(bytes).await {
+                Ok(_) => {
+                    let _ = commands.send(Command::ProfileSaved {
+                        name: None,
+                        about: None,
+                        picture: true,
+                    });
+                }
+                Err(error) => {
+                    let _ = events.send(Event::Error(
+                        crate::i18n::gettext(
+                            locale,
+                            "Could not change your profile picture: {error}",
+                        )
+                        .replace("{error}", &error.to_string()),
+                    ));
+                }
+            }
+            waker.wake();
+        });
+    }
+}
+
 /// Profile-picture cache lifetime.
 pub(super) const AVATAR_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 

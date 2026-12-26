@@ -3,6 +3,39 @@
 use super::*;
 
 impl Worker {
+    /// Reports the measured storage, after a clearing too.
+    pub(super) fn storage_measured(
+        &mut self,
+        stats: Option<crate::model::StorageStats>,
+        token: u64,
+        cleared: bool,
+    ) {
+        if cleared {
+            // The archive forgets the files that are gone, so they
+            // download again instead of drawing as broken.
+            self.relocate_media();
+        }
+        self.emit(Event::StorageStats {
+            stats,
+            token,
+            cleared,
+        });
+    }
+
+    /// Changes where downloads are saved.
+    pub(super) fn set_download_folder(&mut self, folder: Option<PathBuf>) {
+        // Interrupted downloads leave hidden staging files behind.
+        if let Some(folder) = &folder
+            && self.cleaned_download_folders.insert(folder.clone())
+        {
+            discard_attachment_staging(folder);
+            download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
+        }
+        self.download_folder = folder;
+    }
+}
+
+impl Worker {
     /// [`confirmed_download`], and a file whose message was deleted or
     /// revoked while it transferred leaves the media cache: nothing would
     /// point at it any more.

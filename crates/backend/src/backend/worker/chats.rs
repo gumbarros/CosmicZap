@@ -3,6 +3,39 @@
 use super::*;
 
 impl Worker {
+    /// Stores the open chat's unsent text, or clears it when empty.
+    pub(super) fn save_draft(&mut self, chat: ChatId, text: String) {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or_default();
+        if let Err(error) = self.archive.set_draft(&chat, &text, at) {
+            eprintln!("draft not stored: {error}");
+        }
+    }
+
+    /// Creates the row of a chat opened here, with the default message timer when it is new.
+    pub(super) fn open_chat_row(&mut self, chat: ChatId, name: String) {
+        let is_new = self.archive.chat(&chat).ok().flatten().is_none();
+        if let Err(error) = self.archive.ensure_chat(&chat, &name) {
+            log::warn!("could not create the chat: {error}");
+        } else if is_new
+            && ChatKind::from_id(&chat) == ChatKind::Direct
+            && let Some(expiration) = self.default_ephemeral_expiration()
+        {
+            let timestamp = self
+                .archive
+                .meta("default_ephemeral_setting_timestamp")
+                .ok()
+                .flatten()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_default();
+            let _ = self.archive.set_ephemeral(&chat, expiration, timestamp);
+        }
+    }
+}
+
+impl Worker {
     pub(super) fn emit_chats(&mut self) {
         self.emit_chats_mapped(None);
     }

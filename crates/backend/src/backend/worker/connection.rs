@@ -3,6 +3,18 @@
 use super::*;
 
 impl Worker {
+    /// Applies the proxy setting.
+    pub(super) async fn set_proxy(&mut self, setting: String) {
+        crate::proxy::configure(&setting);
+        // Reconnect so the WhatsApp connection uses the new route.
+        if self.handle.is_some() {
+            self.stop_bot().await;
+            self.start_bot().await;
+        }
+    }
+}
+
+impl Worker {
     /// Reconnects a connected link after the machine woke up, as the system
     /// reports it (fastframe-power's `Resumed`). See
     /// `link_watch`.

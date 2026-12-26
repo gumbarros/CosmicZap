@@ -2,6 +2,49 @@
 
 use super::*;
 
+impl Worker {
+    /// Marks a chat unread, here and on the linked devices.
+    pub(super) fn mark_unread(&mut self, chat: ChatId) {
+        match self.archive.mark_unread(&chat) {
+            Ok(marked) => {
+                self.emit_chat(&chat);
+                if marked {
+                    self.pump_read_sync();
+                }
+            }
+            Err(error) => self.emit(Event::Error(error.to_string())),
+        }
+    }
+
+    /// Settles the attempt to sync a chat as read.
+    pub(super) fn read_sync_finished(&mut self, chat: ChatId, through: i64, success: bool) {
+        if !self
+            .read_sync
+            .finish(&chat, through, success, Instant::now())
+        {
+            return;
+        }
+        if success {
+            let _ = self.archive.finish_read_sync(&chat, through);
+            self.pump_read_sync();
+        }
+    }
+
+    /// Settles the attempt to sync a chat as unread.
+    pub(super) fn unread_sync_finished(&mut self, chat: ChatId, marked_at: i64, success: bool) {
+        if !self
+            .read_sync
+            .finish_unread(&chat, marked_at, success, Instant::now())
+        {
+            return;
+        }
+        if success {
+            let _ = self.archive.finish_unread_sync(&chat, marked_at);
+            self.pump_read_sync();
+        }
+    }
+}
+
 /// Whether a read or played receipt addressed to `to` goes out. `wanted` is the
 /// reader's own setting for this kind of receipt.
 ///

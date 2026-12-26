@@ -2,6 +2,25 @@
 
 use super::*;
 
+impl Worker {
+    /// Tells the chat that we started or stopped typing.
+    pub(super) fn send_composing(&mut self, chat: ChatId, composing: bool) {
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            return;
+        };
+        tokio::spawn(async move {
+            let result = if composing {
+                client.chatstate().send_composing(&jid).await
+            } else {
+                client.chatstate().send_paused(&jid).await
+            };
+            if let Err(error) = result {
+                log::debug!("chat state not sent: {error}");
+            }
+        });
+    }
+}
+
 /// The id a contact's presence is asked for under: the privacy id when the
 /// library knows it. The privacy token sent along is filed under that id, and
 /// WhatsApp has been seen to leave a request addressed to the number unanswered.

@@ -3,6 +3,47 @@
 use super::*;
 
 impl Worker {
+    /// Asks for a group's new photo.
+    pub(super) fn pick_group_picture(&mut self, chat: ChatId) {
+        if !self.may_edit_group(&chat) {
+            return;
+        }
+        let commands = self.commands.clone();
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let locale = self.locale;
+
+        tokio::task::spawn_blocking(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(crate::i18n::gettext(locale, "Choose a group photo"))
+                .add_filter(
+                    crate::i18n::gettext(locale, "Images"),
+                    &["jpg", "jpeg", "png", "webp", "gif"],
+                )
+                .pick_file()
+            else {
+                return;
+            };
+            match profile_picture_jpeg(&path) {
+                Ok(jpeg) => {
+                    let _ = commands.send(Command::SetGroupPicture {
+                        chat,
+                        jpeg: Some(jpeg),
+                    });
+                }
+                Err(error) => {
+                    let _ = events.send(Event::Error(
+                        crate::i18n::gettext(locale, "Could not use this picture: {error}")
+                            .replace("{error}", &sticker_failure(locale, &error)),
+                    ));
+                }
+            }
+            waker.wake();
+        });
+    }
+}
+
+impl Worker {
     /// Queues a group metadata request, at the front when `force` is true.
     pub(super) fn request_group_info(&mut self, id: &str, force: bool) {
         if force {

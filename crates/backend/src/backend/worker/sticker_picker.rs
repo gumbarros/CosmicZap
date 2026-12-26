@@ -3,6 +3,59 @@
 use super::*;
 
 impl Worker {
+    /// Imports the sticker pack a Signal link names.
+    pub(super) fn import_sticker_url(&mut self, url: String) {
+        let commands = self.commands.clone();
+        let packs = self.packs_dir();
+        tokio::task::spawn_blocking(move || {
+            let result = super::super::sticker_import::import_signal_pack(&url, &packs);
+            let _ = commands.send(Command::StickerPackImported { result });
+        });
+    }
+
+    /// Asks for a sticker pack file and imports it.
+    pub(super) fn pick_sticker_archive(&mut self) {
+        let commands = self.commands.clone();
+        let packs = self.packs_dir();
+        let locale = self.locale;
+
+        tokio::task::spawn_blocking(move || {
+            let result = match rfd::FileDialog::new()
+                .set_title(crate::i18n::gettext(locale, "Add a sticker pack"))
+                .add_filter(
+                    crate::i18n::gettext(locale, "Sticker packs"),
+                    &["wastickers", "zip"],
+                )
+                .pick_file()
+            {
+                Some(path) => super::super::sticker_import::import_archive(&path, &packs),
+                // Ignore file-picker cancellation.
+                None => Err(String::new()),
+            };
+            let _ = commands.send(Command::StickerPackImported { result });
+        });
+    }
+
+    /// Shows an imported sticker pack, or says why it was not added.
+    pub(super) fn sticker_pack_imported(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(name) => {
+                self.emit_stickers();
+                self.emit(Event::Info(
+                    crate::i18n::gettext(self.locale, "Added sticker pack \"{name}\"")
+                        .replace("{name}", &name.to_string()),
+                ));
+            }
+            Err(error) if error.is_empty() => self.emit_stickers(),
+            Err(error) => self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Could not add sticker pack: {error}")
+                    .replace("{error}", &sticker_failure(self.locale, &error)),
+            )),
+        }
+    }
+}
+
+impl Worker {
     /// Sends the picker its shelves after a picker download settles: once
     /// every [`SHELF_REFRESH_EVERY`] arrivals, and when none is left in
     /// flight. Listing the shelves scans the archive, and Recent is sorted

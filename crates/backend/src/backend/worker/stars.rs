@@ -3,6 +3,49 @@
 use super::*;
 
 impl Worker {
+    /// Files WhatsApp's answer to a star set or removed here.
+    pub(super) fn star_answered(
+        &mut self,
+        chat: ChatId,
+        message: String,
+        starred: bool,
+        generation: u64,
+        session: u64,
+        result: Result<(), String>,
+    ) {
+        if self.star_session != session
+            || self
+                .star_generation
+                .get(&(chat.clone(), message.clone()))
+                .copied()
+                != Some(generation)
+        {
+            return;
+        }
+        if let Err(error) = &result {
+            self.emit(Event::Error(error.clone()));
+        } else {
+            // Only a confirmed star reaches the archive, so the list
+            // never claims something WhatsApp refused. The time is the
+            // moment of this answer: an older phone event cannot undo it.
+            let written =
+                self.archive
+                    .set_star(&chat, &message, starred, crate::util::now(), false);
+            match written {
+                Ok(true) => self.emit(Event::StarChanged {
+                    chat,
+                    message,
+                    starred,
+                    local: true,
+                }),
+                Ok(false) => {}
+                Err(error) => self.emit(Event::Error(error.to_string())),
+            }
+        }
+    }
+}
+
+impl Worker {
     /// Stars or unstars one message for every linked device.
     pub(super) fn next_star_generation(&mut self, chat: &str, id: &str) -> u64 {
         let slot = self

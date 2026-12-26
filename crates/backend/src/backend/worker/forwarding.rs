@@ -2,6 +2,18 @@
 
 use super::*;
 
+impl Worker {
+    /// Says how many chats these messages may go to at once.
+    pub(super) fn emit_forward_limit(&mut self, from_chat: ChatId, messages: Vec<String>) {
+        let limit = self.forward_limit(&from_chat, &messages);
+        self.emit(Event::ForwardLimit {
+            from_chat,
+            messages,
+            limit,
+        });
+    }
+}
+
 /// A queued forward: where it goes, the protobuf, and its disappearing timer.
 pub(super) type ForwardJob = (ChatId, Jid, wa::Message, Option<u32>);
 

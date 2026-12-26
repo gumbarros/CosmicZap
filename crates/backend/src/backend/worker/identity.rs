@@ -3,6 +3,33 @@
 use super::*;
 
 impl Worker {
+    /// Keeps the profile changes WhatsApp accepted.
+    pub(super) fn profile_saved(
+        &mut self,
+        name: Option<String>,
+        about: Option<String>,
+        picture: bool,
+    ) {
+        if let Some(name) = name {
+            let _ = self.archive.set_meta("me_name", &name);
+            self.me_name = Some(name);
+        }
+        if let Some(about) = about {
+            let _ = self.archive.set_meta("me_about", &about);
+            self.me_about = Some(about).filter(|about| !about.is_empty());
+        }
+        if picture {
+            let me = self.me();
+            let _ = std::fs::remove_file(self.avatar_file(&me, false));
+            let _ = std::fs::remove_file(self.avatar_file(&me, true));
+            self.fetch_avatar(me.clone(), false, false);
+            self.fetch_avatar(me, true, false);
+        }
+        self.emit(self.me_event());
+    }
+}
+
+impl Worker {
     /// Canonical id used for our account.
     pub(super) fn me(&self) -> String {
         self.me_pn

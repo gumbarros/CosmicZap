@@ -2,6 +2,35 @@
 
 use super::*;
 
+impl Worker {
+    /// Applies the outcome of deleting a message for this account.
+    pub(super) fn message_deleted_for_me(
+        &mut self,
+        generation: u64,
+        chat: ChatId,
+        id: String,
+        outcome: MessageRemovalOutcome,
+    ) {
+        if generation != self.privacy_generation {
+            return;
+        }
+        self.message_removals_in_flight
+            .remove(&(chat.clone(), id.clone()));
+        match outcome {
+            MessageRemovalOutcome::Accepted => {
+                self.delete_message_here(&chat, &id);
+            }
+            MessageRemovalOutcome::Uncertain => self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Could not confirm the deletion. It will be retried after reconnecting",
+                )
+                .into_owned(),
+            )),
+        }
+    }
+}
+
 /// What a deletion did to this account's copy of a message, for the log.
 #[derive(Debug, PartialEq)]
 pub(super) enum RemovalHere {
