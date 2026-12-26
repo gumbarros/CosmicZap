@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
 <defs>
 <linearGradient id="b" x1="0" y1="2" x2="0" y2="126" gradientUnits="userSpaceOnUse">
-<stop offset="0" stop-color="#3a2498"/>
-<stop offset="1" stop-color="#2a196c"/>
+<stop offset="0" stop-color="#238a98"/>
+<stop offset="1" stop-color="#175963"/>
 </linearGradient>
 <linearGradient id="f" x1="0" y1="8" x2="0" y2="120" gradientUnits="userSpaceOnUse">
-<stop offset="0" stop-color="#958acc"/>
-<stop offset="0.55" stop-color="#4128aa"/>
-<stop offset="1" stop-color="#382290"/>
+<stop offset="0" stop-color="#92d5dc"/>
+<stop offset="0.55" stop-color="#48b9c7"/>
+<stop offset="1" stop-color="#258d9a"/>
 </linearGradient>
 <linearGradient id="r" x1="0" y1="8" x2="0" y2="120" gradientUnits="userSpaceOnUse">
-<stop offset="0" stop-color="#e4e0f8"/>
-<stop offset="0.5" stop-color="#9285cd" stop-opacity="0.35"/>
-<stop offset="1" stop-color="#261558" stop-opacity="0.9"/>
+<stop offset="0" stop-color="#e1f5f7"/>
+<stop offset="0.5" stop-color="#88ced7" stop-opacity="0.35"/>
+<stop offset="1" stop-color="#104e58" stop-opacity="0.9"/>
 </linearGradient>
 </defs>
 <circle cx="64" cy="64" r="62" fill="url(#b)"/>
