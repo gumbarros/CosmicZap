@@ -102,6 +102,10 @@ pub fn window_settings(settings: &settings::Settings) -> window::Settings {
         min_size: Some(Size::new(360.0, 420.0)),
         maximized: settings.window_maximized,
         decorations: false,
+        // As libcosmic makes the first window. The frosted theme draws
+        // see-through pixels, and a compositor does not repaint what is
+        // behind a window that claims to be opaque, so the glass flickers.
+        transparent: true,
         exit_on_close_request: false,
         ..Default::default()
     }
@@ -291,4 +295,14 @@ fn make_app(
     let _ = demo;
     app::App::new(waker, dirs, settings, app::AppOptions { tray: true })
         .context("could not start the application")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_opened_again_is_see_through_like_the_first() {
+        assert!(window_settings(&settings::Settings::default()).transparent);
+    }
 }
