@@ -585,21 +585,23 @@ pub fn send(model: &mut Model) {
     let Some(chat) = app.open_chat.clone() else {
         return;
     };
-    if !app.composer.trim().is_empty() || !app.pending.is_empty() {
+    // An edit goes alone: files staged before it wait for the next message.
+    let send_staged = !app.pending.is_empty() && app.editing.is_none();
+    if !app.composer.trim().is_empty() || send_staged {
         let mentions = app.composer_mentions();
         let text = std::mem::take(&mut app.composer);
-        app.actions.push(if app.pending.is_empty() {
-            Action::SendText {
-                chat,
-                text,
-                quoting: app.reply_to.clone(),
-            }
-        } else {
+        app.actions.push(if send_staged {
             Action::SendPending {
                 account: app.account().id.clone(),
                 mentions,
                 chat,
                 caption: text,
+            }
+        } else {
+            Action::SendText {
+                chat,
+                text,
+                quoting: app.reply_to.clone(),
             }
         });
     } else if app.editing.is_none() && unsent_voice(app, &chat).is_some() {
@@ -981,7 +983,7 @@ fn field_row<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
         ));
     }
     let ready = !app.composer.trim().is_empty()
-        || !app.pending.is_empty()
+        || (!editing && !app.pending.is_empty())
         || (!editing && unsent_voice(app, &chat.id).is_some());
     row = row.push(if !ready && !editing {
         look::icon_button(
@@ -1344,6 +1346,44 @@ mod tests {
         step_history(&mut model, false);
 
         assert_eq!(model.app.composer, "second draft");
+    }
+
+    /// Send saves an edit; files staged before it wait for the next message.
+    #[test]
+    fn an_edit_with_staged_files_is_sent_without_them() {
+        use cosmiczap_core::{app::host::Host, backend::Waker, paths::AppDirs, settings::Settings};
+
+        let root = std::env::temp_dir().join(format!("cosmiczap-edit-test-{}", std::process::id()));
+        let (app, _) = App::headless(AppDirs::under(&root), Settings::default());
+        let host = Host::new(&Waker::default(), |_| {});
+        let (wake, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::new(app, host, wake);
+        model.app.open_chat = Some("chat".into());
+        model
+            .app
+            .stage(cosmiczap_core::app::Pending::File("Report.pdf".into()));
+        assert_eq!(model.app.pending.len(), 1);
+        model.app.editing = Some("own".into());
+        model.app.actions.clear();
+
+        send(&mut model);
+        assert!(model.app.actions.is_empty(), "an empty edit sends nothing");
+
+        model.app.composer = "Updated text".into();
+        send(&mut model);
+        assert!(matches!(
+            model.app.actions.as_slice(),
+            [Action::SendText { text, .. }] if text == "Updated text"
+        ));
+        assert_eq!(model.app.pending.len(), 1, "the file stays staged");
+
+        model.app.actions.clear();
+        model.app.editing = None;
+        send(&mut model);
+        assert!(matches!(
+            model.app.actions.as_slice(),
+            [Action::SendPending { .. }]
+        ));
     }
 
     #[test]

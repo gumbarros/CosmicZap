@@ -704,9 +704,6 @@ pub struct App {
     voice_wanted: Option<(ChatId, String, Instant)>,
     /// Active voice recorder.
     pub recording: Option<Recorder>,
-    /// A voice message the worker refused, kept with its chat so it can be
-    /// sent again from that chat or discarded.
-    pub unsent_voice: Option<(ChatId, Vec<f32>)>,
     /// Keeps other apps' music paused while recording or playing audio.
     media_hold: Option<crate::media_pause::Hold>,
     /// Only the real app pauses other apps' media, never tests or demos.
@@ -1654,7 +1651,6 @@ impl App {
             mention_selected: 0,
             reply_to: None,
             editing: None,
-            unsent_voice: None,
             composing: false,
             last_keystroke: None,
             chat_search_open: false,
@@ -5262,12 +5258,37 @@ impl App {
                 self.stars.remove(&chat);
                 self.reload_lists();
             }
-            Event::ChatCleared { chat, through } => {
-                self.handle_chat_cleared(&chat, through, live);
-                self.stars.remove(&chat);
-                // Clearing the chat clears its pins in the archive too.
-                self.pins.remove(&chat);
-                self.chat_pins.remove(&chat);
+            Event::ChatCleared {
+                chat,
+                through,
+                delete_starred,
+                kept_starred,
+            } => {
+                self.handle_chat_cleared(&chat, through, delete_starred, kept_starred, live);
+                if delete_starred {
+                    self.stars.remove(&chat);
+                    // Clearing the chat clears its pins in the archive too.
+                    self.pins.remove(&chat);
+                    self.chat_pins.remove(&chat);
+                } else {
+                    let starred = self.stars.get(&chat).cloned();
+                    if let Some(ids) = self.pins.get_mut(&chat) {
+                        ids.retain(|id| starred.as_ref().is_some_and(|stars| stars.contains(id)));
+                        if ids.is_empty() {
+                            self.pins.remove(&chat);
+                        }
+                    }
+                    if let Some(rows) = self.chat_pins.get_mut(&chat) {
+                        rows.retain(|row| {
+                            starred
+                                .as_ref()
+                                .is_some_and(|stars| stars.contains(&row.id))
+                        });
+                        if rows.is_empty() {
+                            self.chat_pins.remove(&chat);
+                        }
+                    }
+                }
                 self.reload_lists();
             }
             Event::Media {
@@ -6120,6 +6141,7 @@ impl App {
                 if matches!(&self.dialog, Some(Dialog::ConfirmClearCallLog(id)) if id == &account) {
                     self.dialog = None;
                 }
+                self.unsent_voice = None;
                 // So do the status feed, its viewer and the composer's draft.
                 self.statuses.clear();
                 self.statuses_loaded = false;
@@ -6309,7 +6331,14 @@ impl App {
     /// Empties a chat that stays listed. Search hits and anything pointing at
     /// one of its messages would otherwise refer to rows that are gone, and a
     /// pending edit would send `EditText` for a message that no longer exists.
-    fn handle_chat_cleared(&mut self, id: &str, through: i64, live: bool) {
+    fn handle_chat_cleared(
+        &mut self,
+        id: &str,
+        through: i64,
+        delete_starred: bool,
+        kept_starred: bool,
+        live: bool,
+    ) {
         // A confirmation that is open for this chat is about messages that are
         // already gone: clearing again would take what arrived since.
         if matches!(&self.dialog, Some(Dialog::ConfirmClearChat(chat)) if chat == id) {
@@ -6324,22 +6353,46 @@ impl App {
         let origin = self.account().id.clone();
         self.link_history
             .retain(|(account, chat)| account != &origin || chat.as_str() != id);
+        let starred = (!delete_starred)
+            .then(|| self.stars.get(id).cloned())
+            .flatten();
+        let kept = |message: &Message| {
+            message.timestamp > through
+                || starred
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&message.id))
+        };
         self.search_hits
-            .retain(|message| message.chat != id || message.timestamp > through);
+            .retain(|message| message.chat != id || kept(message));
         // Nothing earlier is left here, and the phone no longer has it either.
         let open = self.open_chat.as_deref() == Some(id);
         let editing = self.editing.clone();
         let reply = self.reply_to.clone();
         let reaction = self.reaction_target.clone();
-        let (editing_gone, reply_gone, reaction_gone) = {
+        let mut reload_starred = false;
+        let (editing_gone, reply_gone, reaction_gone) = if delete_starred
+            || self.conversations.contains_key(id)
+        {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
-            conversation
-                .messages
-                .retain(|message| message.timestamp > through);
-            conversation.requested = true;
-            conversation.complete = true;
-            conversation.phone_exhausted = true;
-            conversation.loading_older = false;
+            conversation.messages.retain(kept);
+            let unloaded_starred = kept_starred
+                && starred.as_ref().is_none_or(|ids| {
+                    ids.is_empty() || ids.iter().any(|star| conversation.message(star).is_none())
+                });
+            if unloaded_starred {
+                conversation.complete = false;
+                conversation.loading_older = false;
+                if open {
+                    reload_starred = true;
+                } else {
+                    conversation.requested = false;
+                }
+            } else {
+                conversation.requested = true;
+                conversation.complete = true;
+                conversation.phone_exhausted = true;
+                conversation.loading_older = false;
+            }
             (
                 editing
                     .as_ref()
@@ -6351,7 +6404,15 @@ impl App {
                     .as_ref()
                     .is_some_and(|(_, target)| conversation.message(target).is_none()),
             )
+        } else {
+            (false, false, false)
         };
+        if reload_starred {
+            self.backend.send(Command::LoadChat {
+                chat: id.to_owned(),
+                before: None,
+            });
+        }
         if open && live {
             if editing_gone {
                 self.editing = None;
@@ -15106,7 +15167,7 @@ mod tests {
         app.stage_files(vec!["Cleared.pdf".into()]);
         app.open_chat("other".into());
         assert!(app.has_draft("cleared"));
-        app.handle_chat_cleared("cleared", 1, true);
+        app.handle_chat_cleared("cleared", 1, false, false, true);
         assert!(!app.has_draft("cleared"));
         app.open_chat("deleted".into());
         app.stage_files(vec!["Deleted.pdf".into()]);
@@ -16558,7 +16619,7 @@ mod tests {
             match close {
                 "emoji tab" => app.apply(Action::TogglePicker(PickerTab::Emoji), &ctx),
                 "composer tools" => app.apply(Action::SetComposerTools(true), &ctx),
-                _ => app.handle_chat_cleared(chat, 100, true),
+                _ => app.handle_chat_cleared(chat, 100, false, false, true),
             }
             assert_eq!(app.reaction_target, None, "{close} closes the picker");
             app.focus_messages = false;
@@ -17330,6 +17391,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         app.handle_events();
@@ -21105,6 +21168,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         app.handle_events();
@@ -21492,6 +21557,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         app.handle_events();
@@ -21510,6 +21577,87 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_chat_keeps_starred_messages_in_the_open_chat() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Peer".into()));
+        app.conversations.entry(chat.into()).or_default().merge(
+            vec![message(chat, "m1", 100), message(chat, "m2", 200)],
+            false,
+        );
+        app.stars
+            .insert(chat.into(), ["m2".to_owned()].into_iter().collect());
+        app.open_chat = Some(chat.into());
+        app.search_hits.push(message(chat, "m1", 100));
+        app.search_hits.push(message(chat, "m2", 200));
+
+        events
+            .send(Event::ChatCleared {
+                chat: chat.into(),
+                through: 200,
+                delete_starred: false,
+                kept_starred: true,
+            })
+            .unwrap();
+        app.handle_events();
+
+        let ids: Vec<&str> = app.conversations[chat]
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(ids, ["m2"]);
+        assert_eq!(app.search_hits.len(), 1);
+        assert_eq!(app.search_hits[0].id, "m2");
+        assert!(app.stars.get(chat).is_some_and(|s| s.contains("m2")));
+
+        events
+            .send(Event::ChatCleared {
+                chat: chat.into(),
+                through: 200,
+                delete_starred: true,
+                kept_starred: false,
+            })
+            .unwrap();
+        app.handle_events();
+
+        assert!(app.conversations[chat].messages.is_empty());
+        assert!(app.search_hits.is_empty());
+        assert!(!app.stars.contains_key(chat));
+
+        // Closed chat with an unloaded starred message (or unloaded star set)
+        // resets `requested` and `complete` so reopening reloads retained rows.
+        let closed = "closed@s.whatsapp.net";
+        app.chats.push(Chat::new(closed.into(), "Closed".into()));
+        app.conversations
+            .entry(closed.into())
+            .or_default()
+            .merge(vec![message(closed, "m200", 200)], false);
+        app.conversations.get_mut(closed).unwrap().requested = true;
+        app.conversations.get_mut(closed).unwrap().complete = true;
+        app.stars
+            .insert(closed.into(), ["m100".to_owned()].into_iter().collect());
+        app.handle_chat_cleared(closed, 200, false, true, true);
+        assert!(!app.conversations[closed].requested);
+        assert!(!app.conversations[closed].complete);
+
+        let unknown_stars = "unknown@s.whatsapp.net";
+        app.chats
+            .push(Chat::new(unknown_stars.into(), "Unknown".into()));
+        app.conversations
+            .entry(unknown_stars.into())
+            .or_default()
+            .merge(vec![message(unknown_stars, "m200", 200)], false);
+        app.conversations.get_mut(unknown_stars).unwrap().requested = true;
+        app.conversations.get_mut(unknown_stars).unwrap().complete = true;
+        app.handle_chat_cleared(unknown_stars, 200, false, true, true);
+        assert!(!app.conversations[unknown_stars].requested);
+        assert!(!app.conversations[unknown_stars].complete);
+    }
+
+    #[test]
     fn clearing_a_chat_preserves_a_surviving_edit_and_other_account_composer() {
         let chat = "peer@s.whatsapp.net";
         for live in [true, false] {
@@ -21521,16 +21669,16 @@ mod tests {
                 .entry(chat.into())
                 .or_default()
                 .merge(vec![message(chat, "newer", 200)], false);
-            app.handle_chat_cleared(chat, 100, live);
+            app.handle_chat_cleared(chat, 100, false, false, live);
             assert_eq!(app.composer, "Synthetic edited text");
             assert_eq!(app.editing.as_deref(), Some("newer"));
         }
         let mut app = app();
         app.open_chat = Some(chat.into());
         app.composer = "Other account draft".into();
-        app.handle_chat_cleared(chat, 100, false);
+        app.handle_chat_cleared(chat, 100, false, false, false);
         assert_eq!(app.composer, "Other account draft");
-        app.handle_chat_cleared("another@s.whatsapp.net", 100, true);
+        app.handle_chat_cleared("another@s.whatsapp.net", 100, false, false, true);
         assert_eq!(app.composer, "Other account draft");
     }
 
@@ -24381,6 +24529,61 @@ mod tests {
         assert!(app.unsent_voice.is_none());
         app.apply(Action::SendRecording, &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    /// Accounts can share a chat id, so a refused voice message stays with the
+    /// account that recorded it.
+    #[test]
+    fn a_refused_voice_message_stays_with_its_account() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, mut other_commands) = two_accounts(root.path());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = Host::default();
+        let chat = "fixture@s.whatsapp.net";
+        let other = AccountId::parse("2").unwrap();
+        let clip = vec![0.25; crate::voice::RATE as usize];
+        app.open_chat = Some(chat.into());
+        app.accounts[1].open_chat = Some(chat.into());
+        app.apply_backend_event(
+            refused(chat, None, Unsent::Voice(clip.clone()), Refusal::Offline),
+            true,
+        );
+
+        app.apply(Action::SwitchAccount(other.clone()), &ctx);
+        let _ = std::iter::from_fn(|| other_commands.try_recv().ok()).count();
+        app.apply(Action::SendRecording, &ctx);
+        assert!(
+            !std::iter::from_fn(|| other_commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SendVoice { .. })),
+            "another account sent the recording"
+        );
+        app.apply(Action::DiscardUnsentVoice, &ctx);
+
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        let _ = std::iter::from_fn(|| commands.try_recv().ok()).count();
+        app.apply(Action::SendRecording, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(command,
+                Command::SendVoice { samples, .. } if samples == clip)),
+            "its own account still sends it"
+        );
+
+        // A refusal for the account off screen waits there too, and unlinking
+        // that account forgets it.
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(
+            refused(chat, None, Unsent::Voice(clip.clone()), Refusal::Offline),
+            false,
+        );
+        app.events_hidden = false;
+        app.active = 0;
+        assert!(app.unsent_voice.is_none(), "shown in the account on screen");
+        app.apply(Action::SwitchAccount(other), &ctx);
+        assert!(app.unsent_voice.is_some());
+        app.handle_link(LinkStatus::LoggedOut, true);
+        assert!(app.unsent_voice.is_none());
     }
 
     #[test]
@@ -30318,6 +30521,8 @@ mod app_lock_tests {
             Event::ChatCleared {
                 chat: CHAT.into(),
                 through: now_ts,
+                delete_starred: false,
+                kept_starred: false,
             },
             true,
         );

@@ -64,7 +64,11 @@ pub fn view(model: &Model) -> Option<Element<'_>> {
                 ("Clear chat?", "This clears every message in your chat with {name}, including downloaded media, on this computer and on your phone. The chat itself stays. It cannot be undone.", "Clear chat", Action::ClearChat(id.clone()))
             };
             let name = app.chat(id).map(|chat| chat.name.clone()).unwrap_or_else(|| tr("this chat"));
-            confirm(model, title, body().push(widget::text::body(tr(description).replace("{name}", &name))), label, Some(close_after([action])))
+            let mut rows = body().push(widget::text::body(tr(description).replace("{name}", &name)));
+            if matches!(action, Action::ClearChat(_)) {
+                rows = rows.push(widget::text::body(tr("Starred messages are kept.")));
+            }
+            confirm(model, title, rows, label, Some(close_after([action])))
         }
         Dialog::ExportChat { chat, include_media } => content::export(model, chat, *include_media),
         Dialog::ConfirmLeaveGroup(id) => leave(model, id),
