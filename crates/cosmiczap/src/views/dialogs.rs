@@ -295,11 +295,6 @@ fn shortcuts(model: &Model) -> Element<'_> {
             .spacing(cosmic::theme::spacing().space_xs),
         );
     }
-    rows = rows.push(
-        widget::toggler(model.app.settings.show_shortcut_hints)
-            .label(model.tr("Show shortcut hints under the message box"))
-            .on_toggle(|value| Action::SetShortcutHints(value).into()),
-    );
     surface(model, model.tr("Keyboard shortcuts"), rows, "Close")
 }
 

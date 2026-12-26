@@ -44,11 +44,15 @@ pub fn header_start(model: &Model) -> Vec<Element<'_>> {
             Some(Message::Do(back(model))),
         )];
     }
-    vec![look::icon_button(
-        "navbar-open-symbolic",
-        model.tr("Toggle sidebar"),
-        Some(Message::Do(Action::ToggleSidebar)),
-    )]
+    vec![
+        widget::container(look::icon_button(
+            "navbar-open-symbolic",
+            model.tr("Toggle sidebar"),
+            Some(Message::Do(Action::ToggleSidebar)),
+        ))
+        .center_x(Length::Fixed(rail::WIDTH))
+        .into(),
+    ]
 }
 
 fn back(model: &Model) -> Action {

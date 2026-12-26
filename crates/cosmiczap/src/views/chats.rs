@@ -1164,7 +1164,7 @@ pub fn compact(model: &Model) -> Element<'_> {
             press.push(Message::Do(Action::KeepUnread(chat.id.clone())));
         }
         let button = widget::button::custom(cosmic::iced::widget::stack(face))
-            .padding(4)
+            .padding(2)
             .selected(app.open_chat.as_ref() == Some(&chat.id))
             .class(theme::Button::Icon)
             .name(announcement(model, &title, chat))

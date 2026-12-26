@@ -652,9 +652,6 @@ pub fn view(model: &Model) -> Element<'_> {
         .push_maybe(super::picker::view(model))
         .push_maybe(suggestion_list(model))
         .push(field_row(model, chat));
-    if app.settings.show_shortcut_hints && !model.narrow() {
-        column = column.push(hints(model));
-    }
     column.into()
 }
 
@@ -1041,42 +1038,6 @@ fn field(model: &Model) -> Element<'_> {
         .max_height(TALLEST)
         .apply(widget::container)
         .width(Length::Fill)
-        .into()
-}
-
-fn hints(model: &Model) -> Element<'_> {
-    let hint = if model.app.settings.enter_sends {
-        model.tr("Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture")
-    } else {
-        model.tr("Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture")
-    };
-    let small = |icon: &'static str, label: String, action: Action| {
-        widget::button::icon(look::named(icon))
-            .icon_size(12)
-            .name(label.clone())
-            .on_press(Message::Do(action))
-            .apply(|button| {
-                widget::tooltip(
-                    button,
-                    widget::text::caption(label),
-                    widget::tooltip::Position::Top,
-                )
-            })
-    };
-    widget::row::with_capacity(3)
-        .push(small(
-            "window-close-symbolic",
-            model.tr("Hide shortcut hints (bring them back from Keyboard shortcuts)"),
-            Action::SetShortcutHints(false),
-        ))
-        .push(chats::line(look::hint(hint)).width(Length::Fill))
-        .push(small(
-            "input-keyboard-symbolic",
-            model.tr("All shortcuts ({})").replace("{}", "Ctrl+/"),
-            Action::ShowDialog(Dialog::Shortcuts),
-        ))
-        .spacing(6)
-        .align_y(Alignment::Center)
         .into()
 }
 

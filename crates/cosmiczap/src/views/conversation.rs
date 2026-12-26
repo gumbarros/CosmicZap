@@ -348,15 +348,10 @@ fn empty(model: &Model) -> Element<'_> {
     } else {
         model.tr("Select a chat on the left.")
     };
-    let hint = app
-        .settings
-        .show_shortcut_hints
-        .then(|| look::hint(model.tr("Ctrl+K to search · ? for keyboard shortcuts")));
     widget::column::with_capacity(4)
         .push(look::symbol("user-available-symbolic", 64))
         .push(widget::text::title3(crate::NAME))
         .push(widget::text::body(line))
-        .push_maybe(hint)
         .spacing(12)
         .align_x(Alignment::Center)
         .apply(widget::container)

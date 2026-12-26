@@ -9,7 +9,7 @@ use crate::model::{Element, Message, Model};
 use cosmiczap_core::model::{Action, Page, SidebarDisplayMode};
 use cosmiczap_core::ui::rail::Destination;
 
-const WIDTH: f32 = 56.0;
+pub(super) const WIDTH: f32 = 56.0;
 
 pub fn view(model: &Model) -> Element<'_> {
     let app = &model.app;
@@ -52,7 +52,7 @@ pub fn view(model: &Model) -> Element<'_> {
     widget::container(column)
         .width(Length::Fixed(WIDTH))
         .height(Length::Fill)
-        .padding([8, 0])
+        .padding([8, 16, 8, 0])
         .into()
 }
 
