@@ -388,52 +388,39 @@ pub(super) fn system<'a>(model: &'a Model, query: &str) -> Option<Element<'a>> {
     let app = &model.app;
     let settings = &app.settings;
     let mut section = Section::new(model, query, "System");
-    let (label, hint) = if cfg!(target_os = "macos") {
-        (
-            "Show in the menu bar",
-            "Closing the window keeps CosmicZap in the Dock. Quit with Ctrl+Q.",
-        )
-    } else {
-        (
-            "Keep running when the window closes",
-            "Quit from the tray or with Ctrl+Q.",
-        )
-    };
     section.setting(
-        label,
-        hint,
+        "Keep running when the window closes",
+        "Quit from the tray or with Ctrl+Q.",
         settings.keep_running_in_background,
         |settings| &mut settings.keep_running_in_background,
     );
-    if !cfg!(target_os = "macos") {
-        let kinds = [
-            (TrayIcon::Colour, "Colour"),
-            (TrayIcon::White, "White"),
-            (TrayIcon::Black, "Black"),
-        ];
-        let options = kinds
-            .into_iter()
-            .map(|(icon, color)| {
-                (
-                    pgettext(app.locale, "tray icon", color).into_owned(),
-                    edit("tray icon", move |model| {
-                        model.app.settings.tray_icon = icon;
-                        model.app.actions.push(Action::SettingsChanged);
-                    }),
-                )
-            })
-            .collect();
-        section.row(
-            "Tray icon",
-            "White or black can match your panel or taskbar.",
-            chooser(
-                options,
-                kinds
-                    .iter()
-                    .position(|(icon, _)| *icon == settings.tray_icon),
-            ),
-        );
-    }
+    let kinds = [
+        (TrayIcon::Colour, "Colour"),
+        (TrayIcon::White, "White"),
+        (TrayIcon::Black, "Black"),
+    ];
+    let options = kinds
+        .into_iter()
+        .map(|(icon, color)| {
+            (
+                pgettext(app.locale, "tray icon", color).into_owned(),
+                edit("tray icon", move |model| {
+                    model.app.settings.tray_icon = icon;
+                    model.app.actions.push(Action::SettingsChanged);
+                }),
+            )
+        })
+        .collect();
+    section.row(
+        "Tray icon",
+        "White or black can match your panel or taskbar.",
+        chooser(
+            options,
+            kinds
+                .iter()
+                .position(|(icon, _)| *icon == settings.tray_icon),
+        ),
+    );
     if let Some(start) = app.start_with_system {
         section.toggle(
             "Start at login",

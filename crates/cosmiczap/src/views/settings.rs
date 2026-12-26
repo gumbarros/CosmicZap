@@ -349,14 +349,12 @@ fn chats<'a>(model: &'a Model, query: &str) -> Option<Element<'a>> {
         |settings| &mut settings.auto_download,
     );
     section.account_setting("Fetch older history", "Asks your phone in the background for older messages in the open, pinned and ten most recent chats.", account.history_prefetch, |settings| &mut settings.history_prefetch);
-    if cosmiczap_core::media_pause::SUPPORTED {
-        section.setting(
-            "Pause other media while recording or playing",
-            "Music and videos in other apps resume afterwards.",
-            app.settings.pause_other_media,
-            |settings| &mut settings.pause_other_media,
-        );
-    }
+    section.setting(
+        "Pause other media while recording or playing",
+        "Music and videos in other apps resume afterwards.",
+        app.settings.pause_other_media,
+        |settings| &mut settings.pause_other_media,
+    );
     section.toggle(
         "Keep chats archived",
         "When off, a new message brings an archived chat back to the list.",

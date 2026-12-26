@@ -280,12 +280,12 @@ fn count(model: &Model, count: usize) -> String {
 }
 
 fn shortcuts(model: &Model) -> Element<'_> {
-    use cosmiczap_core::ui::keys::{SHORTCUTS, does, label};
+    use cosmiczap_core::ui::keys::{SHORTCUTS, does};
     let mut rows = body();
     for (keys, what) in SHORTCUTS {
         rows = rows.push(
             widget::row::with_children(vec![
-                widget::text::heading(label(keys))
+                widget::text::heading(*keys)
                     .width(Length::FillPortion(2))
                     .into(),
                 widget::text::body(does(model.app.locale, what))

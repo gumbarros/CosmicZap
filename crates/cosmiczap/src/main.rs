@@ -189,10 +189,11 @@ fn main() -> Result<()> {
     let _demo_root = demo_root.map(RemoveOnDrop);
     dirs.ensure()
         .context("could not create the application's folders")?;
+    // `cosmiczap` is a prefix: it covers every crate of the workspace.
     let filter = if cli.verbose {
-        "info,cosmiczap_core=debug,cosmiczap=debug,whatsapp_rust=debug,wacore=debug"
+        "info,cosmiczap=debug,whatsapp_rust=debug,wacore=debug"
     } else {
-        "warn,cosmiczap_core=info,cosmiczap=info,Client=info,arboard=error"
+        "warn,cosmiczap=info,Client=info,arboard=error"
     };
     cosmiczap_core::diagnostics::start_logging(&dirs, filter, env!("CARGO_PKG_VERSION"), demo)
         .context("could not start logging")?;

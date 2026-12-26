@@ -1,0 +1,35 @@
+[package]
+name = "cosmiczap-archive"
+description = "CosmicZap storage: the encrypted archive, application folders and sounds"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# What the tests of the crates above need: fixtures, a fixed clock, no sound.
+test-support = ["cosmiczap-model/test-support"]
+
+[dependencies]
+cosmiczap-engine.workspace = true
+cosmiczap-model.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+zip.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
+log.workspace = true
+directories.workspace = true
+rusqlite.workspace = true
+keyring-core.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+jiff.workspace = true
+rodio.workspace = true
+fastframe-file.workspace = true
+zbus-secret-service-keyring-store.workspace = true
+
+[dev-dependencies]
+cosmiczap-model = { workspace = true, features = ["test-support"] }

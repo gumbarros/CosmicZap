@@ -1,0 +1,38 @@
+[package]
+name = "cosmiczap-calls"
+description = "CosmicZap calls: the call state machine, call audio and video rate control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Sample data for the demo and its tests. Not used in release builds.
+demo = ["cosmiczap-media/demo"]
+# What the tests of the crates above need: fixtures, a fixed clock, no sound.
+test-support = ["cosmiczap-media/test-support", "cosmiczap-model/test-support"]
+
+[dependencies]
+cosmiczap-engine.workspace = true
+cosmiczap-media.workspace = true
+cosmiczap-model.workspace = true
+anyhow.workspace = true
+log.workspace = true
+image.workspace = true
+whatsapp-rust.workspace = true
+tokio.workspace = true
+async-channel.workspace = true
+openh264.workspace = true
+openh264-sys2.workspace = true
+rodio.workspace = true
+rtrb.workspace = true
+sonora.workspace = true
+sonora-aec3.workspace = true
+fastframe-audio.workspace = true
+
+[dev-dependencies]
+cosmiczap-media = { workspace = true, features = ["demo", "test-support"] }
+cosmiczap-model = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

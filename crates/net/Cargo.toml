@@ -1,0 +1,31 @@
+[package]
+name = "cosmiczap-net"
+description = "CosmicZap networking: TLS, proxies, the WebSocket transport and updates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# What the tests of the crates above need: an HTTPS server on localhost.
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+sha2.workspace = true
+log.workspace = true
+whatsapp-rust.workspace = true
+tokio.workspace = true
+tokio-websockets.workspace = true
+http.workspace = true
+tokio-rustls.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+ureq.workspace = true
+fastframe-update.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
