@@ -241,3 +241,15 @@ impl Worker {
         });
     }
 }
+
+impl Worker {
+    /// Asks the phone for the account privacy snapshot again.
+    pub(super) fn fetch_account_privacy(&self) {
+        if let Some(client) = self.client.clone() {
+            let commands = self.commands.clone();
+            tokio::spawn(async move {
+                publish_account_privacy(&client, &commands).await;
+            });
+        }
+    }
+}

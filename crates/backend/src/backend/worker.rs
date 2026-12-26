@@ -47,6 +47,7 @@ mod calls;
 mod catch_up_bench;
 mod channel_pictures;
 mod chat_export;
+mod chat_settings;
 mod contact_names;
 mod device_store;
 mod disappearing;
@@ -109,9 +110,11 @@ mod stars;
 mod statuses;
 mod sticker_maker_commands;
 mod sticker_pace;
+mod sticker_packs;
 mod sticker_picker;
 mod stickers;
 mod transfers;
+mod updates;
 mod uploads;
 mod wasa_recovery;
 #[cfg(test)]
@@ -121,6 +124,7 @@ use account_privacy::*;
 use avatars::*;
 use failures::*;
 use forwarding::*;
+#[cfg(test)]
 use gifs::*;
 use live_location::*;
 use media_paths::*;

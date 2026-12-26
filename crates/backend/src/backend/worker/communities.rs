@@ -164,3 +164,103 @@ impl Worker {
         });
     }
 }
+
+impl Worker {
+    /// Files a group's place in its community.
+    pub(super) fn group_community_meta(
+        &mut self,
+        chat: ChatId,
+        request_generation: u64,
+        parent_group_jid: Option<ChatId>,
+        is_parent_group: bool,
+        is_default_sub_group: bool,
+    ) {
+        if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0) {
+            return;
+        }
+        let _ = self.archive.set_group_community_meta(
+            &chat,
+            parent_group_jid.as_deref(),
+            is_parent_group,
+            is_default_sub_group,
+        );
+    }
+
+    /// Files the refreshed communities and their subgroups.
+    pub(super) fn communities_loaded(
+        &mut self,
+        session: u64,
+        generation: u64,
+        communities: Vec<(crate::model::CommunityInfo, bool)>,
+    ) {
+        if session != self.account_session || generation != self.communities_refresh_generation {
+            return;
+        }
+        if let Err(error) = self.archive.save_communities(&communities) {
+            log::warn!("could not save communities: {error}");
+        }
+        self.emit_chats();
+    }
+
+    /// Reports that the communities could not be refreshed.
+    pub(super) fn communities_refresh_failed(
+        &mut self,
+        session: u64,
+        generation: u64,
+        error: String,
+    ) {
+        if session != self.account_session || generation != self.communities_refresh_generation {
+            return;
+        }
+        self.emit(Event::CommunitiesRefreshFailed(error));
+    }
+
+    /// Files a joined community subgroup and reports the result.
+    pub(super) fn subgroup_joined(
+        &mut self,
+        session: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        result: Result<(), String>,
+    ) {
+        if session != self.account_session {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                let name = self.archive.communities().ok().and_then(|list| {
+                    list.into_iter().find(|c| c.id == community).and_then(|c| {
+                        c.subgroups
+                            .into_iter()
+                            .find(|sg| sg.id == subgroup)
+                            .map(|sg| (sg.name, sg.is_default_sub_group))
+                    })
+                });
+                let (label, is_default) = name.unwrap_or_else(|| (subgroup.clone(), false));
+                let _ = self.archive.ensure_chat(&subgroup, &label);
+                let _ = self.archive.set_group_community_meta(
+                    &subgroup,
+                    Some(&community),
+                    false,
+                    is_default,
+                );
+                self.group_info_requested.remove(&subgroup);
+                self.query_group_info(&subgroup);
+                self.emit_chats();
+                self.refresh_communities();
+                self.emit(Event::SubgroupJoined {
+                    community,
+                    subgroup,
+                    error: None,
+                });
+            }
+            Err(error) => {
+                self.emit(Event::SubgroupJoined {
+                    community,
+                    subgroup,
+                    error: Some(error),
+                });
+            }
+        }
+    }
+}

@@ -181,3 +181,30 @@ impl Worker {
         super::super::sticker_store::saved(&self.dirs.saved_sticker_dir())
     }
 }
+
+impl Worker {
+    /// Files a downloaded picker sticker and starts the next missing ones.
+    pub(super) fn sticker_fetched(&mut self, hash: String, result: Result<PathBuf, String>) {
+        self.sticker_fetches.remove(&hash);
+        match &result {
+            Ok(path) => {
+                if self.archive.set_sticker_path(&hash, path).is_err() {
+                    log::warn!("could not file a sticker");
+                }
+            }
+            Err(error) if sticker_pace::rate_limited(error) => {
+                log::warn!("sticker downloads paused: the server asked to slow down");
+                self.sticker_pace.limited(Instant::now());
+                self.sticker_resume = true;
+            }
+            Err(_error) => {
+                log::warn!("could not fetch a sticker");
+                self.sticker_failed.insert(hash);
+            }
+        }
+        let arrived = result.is_ok();
+        // The next missing ones take the freed places.
+        self.fetch_missing_stickers();
+        self.picker_sticker_settled(arrived);
+    }
+}

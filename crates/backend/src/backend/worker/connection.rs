@@ -323,3 +323,96 @@ impl Worker {
         self.start_bot().await;
     }
 }
+
+impl Worker {
+    /// Asks for a code that links this device by phone number.
+    pub(super) fn pair_with_phone(&mut self, phone: String) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp yet").into_owned(),
+            ));
+            return;
+        };
+        self.pairing_phone = Some(phone.clone());
+        self.pair_code = None;
+        let status = self.unlinked();
+        self.set_status(status);
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = client
+                .pair_with_code(PairCodeOptions {
+                    phone_number: phone,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| error.to_string());
+            let _ = commands.send(Command::PairCode { result });
+        });
+    }
+
+    /// Shows the pairing code, or why there is none.
+    pub(super) fn pair_code_received(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(code) => {
+                self.pair_code = Some(code);
+                let status = self.unlinked();
+                self.set_status(status);
+            }
+            Err(error) => {
+                self.pairing_phone = None;
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not link by phone number: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                let status = self.unlinked();
+                self.set_status(status);
+            }
+        }
+    }
+
+    /// Unlinks the device remotely and locally.
+    pub(super) async fn unlink(&mut self) {
+        let answered = if let Some(client) = self.client.clone() {
+            // The logged-out event clears this side either way; a
+            // phone that never confirmed may still list the device.
+            // A link that does not answer must not hold the worker.
+            match tokio::time::timeout(Duration::from_secs(15), client.logout()).await {
+                Ok(report) => {
+                    if let whatsapp_rust::DeregistrationOutcome::Failed { source } =
+                        &report.deregistration
+                    {
+                        log::warn!("the phone did not confirm the unlink: {source}");
+                    }
+                    true
+                }
+                Err(_) => {
+                    log::warn!("unlinking timed out; clearing this side");
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        // The client is dropped by now, so its session can be deleted.
+        if !answered {
+            self.on_logged_out().await;
+        }
+    }
+
+    /// Unlinks this account and stops its client, so its folders can go.
+    pub(super) async fn remove_account(&mut self) {
+        // A link that does not answer must not keep the account:
+        // the folders go once the backend stops either way.
+        if let Some(client) = self.client.clone()
+            && tokio::time::timeout(Duration::from_secs(15), client.logout())
+                .await
+                .is_err()
+        {
+            log::warn!("unlinking a removed account timed out");
+        }
+        self.stop_bot().await;
+        // Before the account goes, so its warning does not outlive it.
+        self.retract_phone_silence();
+        self.emit(Event::AccountRemoved);
+    }
+}

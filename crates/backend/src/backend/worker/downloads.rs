@@ -673,3 +673,25 @@ impl Worker {
         }
     }
 }
+
+impl Worker {
+    /// Files a downloaded motion clip and shows it.
+    pub(super) fn motion_downloaded(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        result: Result<PathBuf, String>,
+    ) {
+        let result = result
+            .and_then(|path| {
+                let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
+                self.record_download(path, saved)
+            })
+            .map_err(|error| failure_text(self.locale, &error));
+        self.emit(Event::Motion {
+            chat,
+            message: id,
+            result,
+        });
+    }
+}

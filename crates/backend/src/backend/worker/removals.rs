@@ -657,3 +657,129 @@ impl Worker {
         self.emit(Event::Error(error));
     }
 }
+
+impl Worker {
+    /// Asks the phone to delete a chat.
+    pub(super) fn delete_chat(&self, chat: ChatId) {
+        // The phone deletes first. Deleting here while offline would
+        // leave the chat on the phone, and the next sync would bring
+        // it back despite the dialog saying it was deleted there too.
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Connect to WhatsApp to delete this chat")
+                    .into_owned(),
+            ));
+            return;
+        };
+        let through =
+            clear_boundary(self.archive.messages(&chat, None, 1)).unwrap_or_else(crate::util::now);
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let deleted = client
+                .chat_actions()
+                .delete_chat(
+                    &jid,
+                    true,
+                    Some(whatsapp_rust::message_range(through, None, Vec::new())),
+                )
+                .await
+                .is_ok();
+            let _ = commands.send(Command::ChatDeleted {
+                chat,
+                deleted,
+                through,
+            });
+        });
+    }
+
+    /// Deletes a chat here once the phone deleted it.
+    pub(super) fn chat_deleted(&mut self, chat: ChatId, deleted: bool, through: i64) {
+        if deleted {
+            self.remove_chat(&chat, through, true);
+        } else {
+            log::warn!("the phone did not delete a chat");
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "The phone did not delete this chat. Try again when connected",
+                )
+                .into_owned(),
+            ));
+        }
+    }
+
+    /// Asks the phone to clear a chat's messages.
+    pub(super) fn clear_chat(&self, chat: ChatId) {
+        // The phone clears first, for the same reason it deletes
+        // first: clearing here while offline would leave the messages
+        // on the phone, and the next sync would bring them back
+        // despite the dialog saying they were cleared there too.
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Connect to WhatsApp to clear this chat")
+                    .into_owned(),
+            ));
+            return;
+        };
+        let Some(through) = clear_boundary(self.archive.messages(&chat, None, 1)) else {
+            // Without the boundary this archive would be cleared through
+            // a time it never agreed to, and the two sides would drift
+            // while the dialog said they matched. Nothing is cleared
+            // anywhere.
+            log::warn!("could not read the boundary of a chat to clear");
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Could not read this chat's messages. Try again",
+                )
+                .into_owned(),
+            ));
+            return;
+        };
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let cleared = client
+                .chat_actions()
+                .clear_chat_with_options(
+                    &jid,
+                    whatsapp_rust::ClearChatOptions::default()
+                        .with_starred_messages(whatsapp_rust::StarredMessages::Keep)
+                        .with_media(whatsapp_rust::MediaDeletion::Delete),
+                    Some(whatsapp_rust::message_range(through, None, Vec::new())),
+                )
+                .await
+                .is_ok();
+            let _ = commands.send(Command::ChatCleared {
+                chat,
+                cleared,
+                through,
+            });
+        });
+    }
+
+    /// Clears a chat's messages here once the phone cleared them.
+    pub(super) fn chat_cleared(&mut self, chat: ChatId, cleared: bool, through: i64) {
+        if cleared {
+            if !self.empty_chat(&chat, through, true, false) {
+                // The phone has cleared it; say so rather than leave
+                // the messages here looking as if nothing happened.
+                self.emit(Event::Error(
+                    crate::i18n::gettext(
+                        self.locale,
+                        "The phone cleared this chat, but CosmicZap could not clear it here",
+                    )
+                    .into_owned(),
+                ));
+            }
+        } else {
+            log::warn!("the phone did not clear a chat");
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "The phone did not clear this chat. Try again when connected",
+                )
+                .into_owned(),
+            ));
+        }
+    }
+}

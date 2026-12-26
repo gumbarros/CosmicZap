@@ -139,6 +139,137 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// Looks up the group behind an invite without joining.
+    pub(super) fn preview_invite(&self, target: crate::model::InviteTarget) {
+        let code = match &target {
+            crate::model::InviteTarget::Link(code) => code.clone(),
+            crate::model::InviteTarget::Message { chat, id } => {
+                let result = self
+                    .message_invitation(chat, id)
+                    .map(|invite| invite.info(self.locale));
+                self.emit(Event::InvitePreview { target, result });
+                return;
+            }
+        };
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::InvitePreview {
+                target,
+                result: Err(crate::i18n::gettext(
+                    self.locale,
+                    "CosmicZap is not connected to WhatsApp",
+                )
+                .into_owned()),
+            });
+            return;
+        };
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let locale = self.locale;
+        tokio::spawn(async move {
+            let result = client
+                .groups()
+                .get_invite_info(&code)
+                .await
+                .map(|group| crate::model::InviteInfo {
+                    id: group.id.to_string(),
+                    subject: group.subject.unwrap_or_default(),
+                    description: group.description.filter(|text| !text.trim().is_empty()),
+                    members: Some(
+                        group
+                            .participant_count
+                            .map_or(group.participants.len(), |size| size as usize),
+                    ),
+                    approval: group.membership_approval,
+                })
+                .map_err(|error| invite_error(locale, &error.to_string()));
+            let _ = events.send(Event::InvitePreview { target, result });
+            waker.wake();
+        });
+    }
+
+    /// Joins the group behind an invite.
+    pub(super) fn join_invite(&self, target: crate::model::InviteTarget) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::InviteJoined {
+                target,
+                result: Err(crate::i18n::gettext(
+                    self.locale,
+                    "CosmicZap is not connected to WhatsApp",
+                )
+                .into_owned()),
+            });
+            return;
+        };
+        let request = match &target {
+            crate::model::InviteTarget::Link(code) => group_invites::Join::Link(code.clone()),
+            crate::model::InviteTarget::Message { chat, id } => {
+                match self.message_invitation(chat, id) {
+                    Ok(invite) => group_invites::Join::Private(invite),
+                    Err(error) => {
+                        self.emit(Event::InviteJoined {
+                            target,
+                            result: Err(error),
+                        });
+                        return;
+                    }
+                }
+            }
+        };
+        let commands = self.commands.clone();
+        let locale = self.locale;
+        let session = self.account_session;
+        tokio::spawn(async move {
+            use whatsapp_rust::JoinGroupResult;
+            let groups = client.groups();
+            let joined = match request {
+                group_invites::Join::Link(code) => groups.join_with_invite_code(&code).await,
+                group_invites::Join::Private(invite) => {
+                    groups
+                        .join_with_invite_v4(
+                            invite.group,
+                            &invite.code,
+                            invite.expiration,
+                            invite.admin,
+                        )
+                        .await
+                }
+            };
+            let result = match joined {
+                Ok(JoinGroupResult::Joined(jid)) => Ok((jid.to_string(), false)),
+                Ok(JoinGroupResult::PendingApproval(jid)) => Ok((jid.to_string(), true)),
+                Err(error) => Err(invite_error(locale, &error.to_string())),
+            };
+            let _ = commands.send(Command::InviteJoined {
+                session,
+                target,
+                result,
+            });
+        });
+    }
+
+    /// Files the group an invite led to and reports the result.
+    pub(super) fn invite_joined(
+        &mut self,
+        session: u64,
+        target: crate::model::InviteTarget,
+        result: Result<(ChatId, bool), String>,
+    ) {
+        if session != self.account_session {
+            return;
+        }
+        let result = result.map(|(id, pending)| {
+            if !pending {
+                self.ensure_chat(&id, None);
+                self.request_group_info(&id, true);
+                self.emit_chat(&id);
+            }
+            (id, pending)
+        });
+        self.emit(Event::InviteJoined { target, result });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::receipt_tests::{PEER, own_message, worker};

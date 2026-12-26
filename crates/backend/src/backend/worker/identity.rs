@@ -583,3 +583,19 @@ impl Worker {
             .map(|(lid, _)| lid.clone())
     }
 }
+
+impl Worker {
+    /// Keeps the account's about text and shows it.
+    pub(super) fn me_info(&mut self, about: Option<String>) {
+        self.me_about = about;
+        match &self.me_about {
+            Some(about) => {
+                let _ = self.archive.set_meta("me_about", about);
+            }
+            None => {
+                let _ = self.archive.set_meta("me_about", "");
+            }
+        }
+        self.emit(self.me_event());
+    }
+}

@@ -477,3 +477,54 @@ impl Worker {
         self.emit_chat(chat);
     }
 }
+
+impl Worker {
+    /// Files the result of a send.
+    pub(super) fn message_sent(&mut self, chat: ChatId, id: String, error: Option<String>) {
+        let completed =
+            self.interactive_sending
+                .iter()
+                .find_map(|((pending_chat, source), pending_id)| {
+                    (pending_chat == &chat && pending_id == &id).then(|| source.clone())
+                });
+        if let Some(message) = completed {
+            self.interactive_sending
+                .remove(&(chat.clone(), message.clone()));
+            self.emit(Event::InteractiveReplyState {
+                chat: chat.clone(),
+                message,
+                pending: false,
+            });
+        }
+        if id.is_empty() {
+            // This is a command failure, not a failed message send.
+            if let Some(error) = error {
+                self.emit(Event::Error(failure_text(self.locale, &error)));
+            }
+            return;
+        }
+        // A row filed before its upload may have moved to the chat's
+        // phone number since.
+        let chat = self.canonical_str(&chat);
+        let status = match &error {
+            Some(_) => Delivery::Failed,
+            None => Delivery::Sent,
+        };
+        if error.is_some() {
+            // A failed send is never acked; a retry stores the row again.
+            self.awaiting_ack.remove(&id);
+        }
+        let _ = self
+            .archive
+            .set_status(&chat, &id, status, crate::util::now());
+        self.emit_message(&chat, &id);
+        self.emit_chat(&chat);
+        self.advance_serial_forward(&id);
+        if let Some(error) = error {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Message not sent: {error}")
+                    .replace("{error}", &failure_text(self.locale, &error)),
+            ));
+        }
+    }
+}

@@ -206,3 +206,39 @@ impl Worker {
         }
     }
 }
+
+impl Worker {
+    /// Takes over the server's mute of each followed channel.
+    pub(super) fn channel_mutes_listed(&mut self, mutes: Vec<(String, bool)>) {
+        for (chat, muted) in mutes {
+            let Ok(Some(known)) = self.archive.chat(&chat) else {
+                continue;
+            };
+            // Mirror the phone's channel Mute without echoing it back.
+            if muted != known.muted(crate::util::now()) {
+                let _ = self.archive.set_muted(&chat, muted.then_some(0));
+                self.emit_chat(&chat);
+            }
+        }
+    }
+
+    /// Takes over the server's name of each followed channel.
+    pub(super) fn channel_names_listed(&mut self, generation: u64, names: Vec<(String, String)>) {
+        if generation != self.channel_list_generation {
+            return;
+        }
+        self.drop_unfollowed_empty_channels(&names);
+        for (chat, name) in names {
+            if name.trim().is_empty() {
+                continue;
+            }
+            let Ok(Some(known)) = self.archive.chat(&chat) else {
+                continue;
+            };
+            if name != known.name {
+                let _ = self.archive.rename_chat(&chat, &name);
+                self.emit_chat(&chat);
+            }
+        }
+    }
+}

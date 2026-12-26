@@ -311,3 +311,38 @@ impl Worker {
         });
     }
 }
+
+impl Worker {
+    /// Searches GIPHY, or lists trending results for an empty query, off the worker.
+    pub(super) fn start_gif_search(&self, query: String, key: String, offset: usize, request: u64) {
+        let commands = self.commands.clone();
+        let dir = self.dirs.cache.join("gifs");
+        let locale = self.locale;
+
+        tokio::task::spawn_blocking(move || {
+            let results = search_gifs(locale, &query, &key, &dir, offset);
+            let _ = commands.send(Command::GifResults {
+                query,
+                offset,
+                request,
+                results,
+            });
+        });
+    }
+
+    /// Downloads one GIF result's animated preview, unless it is already cached.
+    pub(super) fn fetch_gif_animation(&self, id: String, url: String, extension: String) {
+        let commands = self.commands.clone();
+        let dir = self.dirs.cache.join("gifs");
+        tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let path = gif_path(&dir, &id, &extension);
+            let path = if path.exists() {
+                Some(path)
+            } else {
+                fetch_gif(&url, &path)
+            };
+            let _ = commands.send(Command::GifAnimated { id, path });
+        });
+    }
+}

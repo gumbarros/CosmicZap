@@ -655,34 +655,9 @@ impl Worker {
                 key,
                 offset,
                 request,
-            } => {
-                let commands = self.commands.clone();
-                let dir = self.dirs.cache.join("gifs");
-                let locale = self.locale;
-
-                tokio::task::spawn_blocking(move || {
-                    let results = search_gifs(locale, &query, &key, &dir, offset);
-                    let _ = commands.send(Command::GifResults {
-                        query,
-                        offset,
-                        request,
-                        results,
-                    });
-                });
-            }
+            } => self.start_gif_search(query, key, offset, request),
             Command::FetchGifAnimation { id, url, extension } => {
-                let commands = self.commands.clone();
-                let dir = self.dirs.cache.join("gifs");
-                tokio::task::spawn_blocking(move || {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let path = gif_path(&dir, &id, &extension);
-                    let path = if path.exists() {
-                        Some(path)
-                    } else {
-                        fetch_gif(&url, &path)
-                    };
-                    let _ = commands.send(Command::GifAnimated { id, path });
-                });
+                self.fetch_gif_animation(id, url, extension)
             }
             Command::ReceiptsPrivacy { disabled } => {
                 self.emit(Event::ReceiptsPrivacy { disabled });
@@ -690,14 +665,7 @@ impl Worker {
             Command::AccountPrivacy { values, failed } => {
                 self.emit(Event::AccountPrivacy { values, failed });
             }
-            Command::FetchAccountPrivacy => {
-                if let Some(client) = self.client.clone() {
-                    let commands = self.commands.clone();
-                    tokio::spawn(async move {
-                        publish_account_privacy(&client, &commands).await;
-                    });
-                }
-            }
+            Command::FetchAccountPrivacy => self.fetch_account_privacy(),
             Command::SetAccountPrivacy { kind, choice } => self.set_account_privacy(kind, choice),
             Command::AccountPrivacySaved { kind } => {
                 self.emit(Event::AccountPrivacySaved { kind });
@@ -712,200 +680,20 @@ impl Worker {
             Command::SetOnline(online) => self.set_online(online),
             // Only meaningful while the archive cannot be opened.
             Command::StartOverArchive => {}
-            Command::PreviewInvite(target) => {
-                let code = match &target {
-                    crate::model::InviteTarget::Link(code) => code.clone(),
-                    crate::model::InviteTarget::Message { chat, id } => {
-                        let result = self
-                            .message_invitation(chat, id)
-                            .map(|invite| invite.info(self.locale));
-                        self.emit(Event::InvitePreview { target, result });
-                        return;
-                    }
-                };
-                let Some(client) = self.client.clone() else {
-                    self.emit(Event::InvitePreview {
-                        target,
-                        result: Err(crate::i18n::gettext(
-                            self.locale,
-                            "CosmicZap is not connected to WhatsApp",
-                        )
-                        .into_owned()),
-                    });
-                    return;
-                };
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                let locale = self.locale;
-                tokio::spawn(async move {
-                    let result = client
-                        .groups()
-                        .get_invite_info(&code)
-                        .await
-                        .map(|group| crate::model::InviteInfo {
-                            id: group.id.to_string(),
-                            subject: group.subject.unwrap_or_default(),
-                            description: group.description.filter(|text| !text.trim().is_empty()),
-                            members: Some(
-                                group
-                                    .participant_count
-                                    .map_or(group.participants.len(), |size| size as usize),
-                            ),
-                            approval: group.membership_approval,
-                        })
-                        .map_err(|error| invite_error(locale, &error.to_string()));
-                    let _ = events.send(Event::InvitePreview { target, result });
-                    waker.wake();
-                });
-            }
-            Command::JoinInvite(target) => {
-                let Some(client) = self.client.clone() else {
-                    self.emit(Event::InviteJoined {
-                        target,
-                        result: Err(crate::i18n::gettext(
-                            self.locale,
-                            "CosmicZap is not connected to WhatsApp",
-                        )
-                        .into_owned()),
-                    });
-                    return;
-                };
-                let request = match &target {
-                    crate::model::InviteTarget::Link(code) => {
-                        group_invites::Join::Link(code.clone())
-                    }
-                    crate::model::InviteTarget::Message { chat, id } => {
-                        match self.message_invitation(chat, id) {
-                            Ok(invite) => group_invites::Join::Private(invite),
-                            Err(error) => {
-                                self.emit(Event::InviteJoined {
-                                    target,
-                                    result: Err(error),
-                                });
-                                return;
-                            }
-                        }
-                    }
-                };
-                let commands = self.commands.clone();
-                let locale = self.locale;
-                let session = self.account_session;
-                tokio::spawn(async move {
-                    use whatsapp_rust::JoinGroupResult;
-                    let groups = client.groups();
-                    let joined = match request {
-                        group_invites::Join::Link(code) => {
-                            groups.join_with_invite_code(&code).await
-                        }
-                        group_invites::Join::Private(invite) => {
-                            groups
-                                .join_with_invite_v4(
-                                    invite.group,
-                                    &invite.code,
-                                    invite.expiration,
-                                    invite.admin,
-                                )
-                                .await
-                        }
-                    };
-                    let result = match joined {
-                        Ok(JoinGroupResult::Joined(jid)) => Ok((jid.to_string(), false)),
-                        Ok(JoinGroupResult::PendingApproval(jid)) => Ok((jid.to_string(), true)),
-                        Err(error) => Err(invite_error(locale, &error.to_string())),
-                    };
-                    let _ = commands.send(Command::InviteJoined {
-                        session,
-                        target,
-                        result,
-                    });
-                });
-            }
+            Command::PreviewInvite(target) => self.preview_invite(target),
+            Command::JoinInvite(target) => self.join_invite(target),
             Command::InviteJoined {
                 session,
                 target,
                 result,
-            } => {
-                if session != self.account_session {
-                    return;
-                }
-                let result = result.map(|(id, pending)| {
-                    if !pending {
-                        self.ensure_chat(&id, None);
-                        self.request_group_info(&id, true);
-                        self.emit_chat(&id);
-                    }
-                    (id, pending)
-                });
-                self.emit(Event::InviteJoined { target, result });
-            }
-            Command::InspectUpdate => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::updates::updater()
-                        .map_err(|error| format!("{error:#}"))
-                        .and_then(|updater| {
-                            if !crate::updates::SIGNED {
-                                return Err("Releases are not signed yet; install the new version from its release page".to_owned());
-                            }
-                            updater.installation().map_err(|reason| reason.to_string())
-                        });
-                    let _ = events.send(Event::UpdateSupport(result));
-                    waker.wake();
-                });
-            }
-            Command::DownloadUpdate { release, source } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::updates::updater()
-                        .and_then(|updater| {
-                            updater
-                                .with_source(source)
-                                .download(&release, |received, total| {
-                                    let _ = events.send(Event::UpdateProgress { received, total });
-                                    waker.wake();
-                                })
-                        })
-                        .map(Box::new)
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = events.send(Event::UpdateDownloaded(result));
-                    waker.wake();
-                });
-            }
+            } => self.invite_joined(session, target, result),
+            Command::InspectUpdate => self.inspect_update(),
+            Command::DownloadUpdate { release, source } => self.download_update(release, source),
             Command::InstallUpdate {
                 prepared,
                 arguments,
-            } => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = crate::updates::updater()
-                        .and_then(|updater| updater.handoff(*prepared, arguments))
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = events.send(Event::UpdateInstalling(result));
-                    waker.wake();
-                });
-            }
-            Command::CheckForUpdates => {
-                let events = self.events.clone();
-                let waker = self.waker.clone();
-                tokio::task::spawn_blocking(move || {
-                    match crate::updates::updater().and_then(|updater| updater.check()) {
-                        Ok(Some(release)) => {
-                            let _ = events.send(Event::UpdateAvailable {
-                                version: release.version,
-                                url: release.url,
-                            });
-                            waker.wake();
-                        }
-                        Ok(None) => log::debug!("this is the newest release"),
-                        Err(error) => {
-                            log::debug!("could not check for a newer release: {error:#}")
-                        }
-                    }
-                });
-            }
+            } => self.install_update(prepared, arguments),
+            Command::CheckForUpdates => self.check_for_updates(),
             Command::GifResults {
                 query,
                 offset,
@@ -929,74 +717,18 @@ impl Worker {
             }
             Command::AddStickerPack { dir, name } => self.add_sticker_pack(&dir, &name),
             Command::SendStickerPack { chat, dir } => self.send_sticker_pack(chat, dir),
-            Command::CreateStickerPack { name } => {
-                match super::super::sticker_store::create_local_pack(
-                    &self.packs_dir(),
-                    &name,
-                    crate::util::now(),
-                ) {
-                    Ok(_) => self.emit_stickers(),
-                    Err(error) => self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Could not create the pack: {error}")
-                            .replace("{error}", &sticker_failure(self.locale, &error)),
-                    )),
-                }
-            }
+            Command::CreateStickerPack { name } => self.create_sticker_pack(name),
             Command::SetStickerPack {
                 pack,
                 sticker,
                 member,
-            } => {
-                // Restrict changes to folders in the pack directory.
-                let root = self.packs_dir();
-                if pack.starts_with(&root) && pack != root {
-                    if let Err(error) =
-                        super::super::sticker_store::set_member(&pack, &sticker, member)
-                    {
-                        log::warn!("could not file a sticker in its pack: {error}");
-                    }
-                    self.emit_stickers();
-                }
-            }
+            } => self.set_sticker_pack(pack, sticker, member),
             Command::RecentStickers => {
                 self.fetch_missing_stickers();
                 self.emit_stickers();
             }
-            Command::StickerFetched { hash, result } => {
-                self.sticker_fetches.remove(&hash);
-                match &result {
-                    Ok(path) => {
-                        if self.archive.set_sticker_path(&hash, path).is_err() {
-                            log::warn!("could not file a sticker");
-                        }
-                    }
-                    Err(error) if sticker_pace::rate_limited(error) => {
-                        log::warn!("sticker downloads paused: the server asked to slow down");
-                        self.sticker_pace.limited(Instant::now());
-                        self.sticker_resume = true;
-                    }
-                    Err(_error) => {
-                        log::warn!("could not fetch a sticker");
-                        self.sticker_failed.insert(hash);
-                    }
-                }
-                let arrived = result.is_ok();
-                // The next missing ones take the freed places.
-                self.fetch_missing_stickers();
-                self.picker_sticker_settled(arrived);
-            }
-            Command::MeInfo { about } => {
-                self.me_about = about;
-                match &self.me_about {
-                    Some(about) => {
-                        let _ = self.archive.set_meta("me_about", about);
-                    }
-                    None => {
-                        let _ = self.archive.set_meta("me_about", "");
-                    }
-                }
-                self.emit(self.me_event());
-            }
+            Command::StickerFetched { hash, result } => self.sticker_fetched(hash, result),
+            Command::MeInfo { about } => self.me_info(about),
             Command::React {
                 chat,
                 message,
@@ -1015,145 +747,19 @@ impl Worker {
                 request,
                 result,
             } => self.archived(chat, archived, at, request, result),
-            Command::DeleteChat(chat) => {
-                // The phone deletes first. Deleting here while offline would
-                // leave the chat on the phone, and the next sync would bring
-                // it back despite the dialog saying it was deleted there too.
-                let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Connect to WhatsApp to delete this chat",
-                        )
-                        .into_owned(),
-                    ));
-                    return;
-                };
-                let through = clear_boundary(self.archive.messages(&chat, None, 1))
-                    .unwrap_or_else(crate::util::now);
-                let commands = self.commands.clone();
-                tokio::spawn(async move {
-                    let deleted = client
-                        .chat_actions()
-                        .delete_chat(
-                            &jid,
-                            true,
-                            Some(whatsapp_rust::message_range(through, None, Vec::new())),
-                        )
-                        .await
-                        .is_ok();
-                    let _ = commands.send(Command::ChatDeleted {
-                        chat,
-                        deleted,
-                        through,
-                    });
-                });
-            }
+            Command::DeleteChat(chat) => self.delete_chat(chat),
             Command::ChatDeleted {
                 chat,
                 deleted,
                 through,
-            } => {
-                if deleted {
-                    self.remove_chat(&chat, through, true);
-                } else {
-                    log::warn!("the phone did not delete a chat");
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "The phone did not delete this chat. Try again when connected",
-                        )
-                        .into_owned(),
-                    ));
-                }
-            }
-            Command::ClearChat(chat) => {
-                // The phone clears first, for the same reason it deletes
-                // first: clearing here while offline would leave the messages
-                // on the phone, and the next sync would bring them back
-                // despite the dialog saying they were cleared there too.
-                let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Connect to WhatsApp to clear this chat")
-                            .into_owned(),
-                    ));
-                    return;
-                };
-                let Some(through) = clear_boundary(self.archive.messages(&chat, None, 1)) else {
-                    // Without the boundary this archive would be cleared through
-                    // a time it never agreed to, and the two sides would drift
-                    // while the dialog said they matched. Nothing is cleared
-                    // anywhere.
-                    log::warn!("could not read the boundary of a chat to clear");
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Could not read this chat's messages. Try again",
-                        )
-                        .into_owned(),
-                    ));
-                    return;
-                };
-                let commands = self.commands.clone();
-                tokio::spawn(async move {
-                    let cleared = client
-                        .chat_actions()
-                        .clear_chat_with_options(
-                            &jid,
-                            whatsapp_rust::ClearChatOptions::default()
-                                .with_starred_messages(whatsapp_rust::StarredMessages::Keep)
-                                .with_media(whatsapp_rust::MediaDeletion::Delete),
-                            Some(whatsapp_rust::message_range(through, None, Vec::new())),
-                        )
-                        .await
-                        .is_ok();
-                    let _ = commands.send(Command::ChatCleared {
-                        chat,
-                        cleared,
-                        through,
-                    });
-                });
-            }
+            } => self.chat_deleted(chat, deleted, through),
+            Command::ClearChat(chat) => self.clear_chat(chat),
             Command::ChatCleared {
                 chat,
                 cleared,
                 through,
-            } => {
-                if cleared {
-                    if !self.empty_chat(&chat, through, true, false) {
-                        // The phone has cleared it; say so rather than leave
-                        // the messages here looking as if nothing happened.
-                        self.emit(Event::Error(
-                            crate::i18n::gettext(
-                                self.locale,
-                                "The phone cleared this chat, but CosmicZap could not clear it here",
-                            )
-                            .into_owned(),
-                        ));
-                    }
-                } else {
-                    log::warn!("the phone did not clear a chat");
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "The phone did not clear this chat. Try again when connected",
-                        )
-                        .into_owned(),
-                    ));
-                }
-            }
-            Command::SetPinned(chat, pinned) => {
-                let _ = self.archive.set_pinned(&chat, pinned);
-                self.emit_chat(&chat);
-                self.tell_phone(&chat, move |client, jid| async move {
-                    if pinned {
-                        client.chat_actions().pin_chat(&jid).await
-                    } else {
-                        client.chat_actions().unpin_chat(&jid).await
-                    }
-                    .map_err(|error| error.to_string())
-                });
-            }
+            } => self.chat_cleared(chat, cleared, through),
+            Command::SetPinned(chat, pinned) => self.set_chat_pinned(chat, pinned),
             Command::SetMessagePinned {
                 chat,
                 message,
@@ -1200,35 +806,9 @@ impl Worker {
                     }
                 }
             }
-            Command::ChannelMutes(mutes) => {
-                for (chat, muted) in mutes {
-                    let Ok(Some(known)) = self.archive.chat(&chat) else {
-                        continue;
-                    };
-                    // Mirror the phone's channel Mute without echoing it back.
-                    if muted != known.muted(crate::util::now()) {
-                        let _ = self.archive.set_muted(&chat, muted.then_some(0));
-                        self.emit_chat(&chat);
-                    }
-                }
-            }
+            Command::ChannelMutes(mutes) => self.channel_mutes_listed(mutes),
             Command::ChannelNames { generation, names } => {
-                if generation != self.channel_list_generation {
-                    return;
-                }
-                self.drop_unfollowed_empty_channels(&names);
-                for (chat, name) in names {
-                    if name.trim().is_empty() {
-                        continue;
-                    }
-                    let Ok(Some(known)) = self.archive.chat(&chat) else {
-                        continue;
-                    };
-                    if name != known.name {
-                        let _ = self.archive.rename_chat(&chat, &name);
-                        self.emit_chat(&chat);
-                    }
-                }
+                self.channel_names_listed(generation, names)
             }
             Command::ChannelPictures(list) => self.channel_pictures_listed(list),
             Command::SetFavorite(chat, favorite) => self.set_favorite_chat(&chat, favorite),
@@ -1237,34 +817,7 @@ impl Worker {
                 at,
                 success,
             } => self.favorites_sent(through, at, success),
-            Command::SetMuted(chat, until) => {
-                let _ = self.archive.set_muted(&chat, until);
-                self.emit_chat(&chat);
-                let channel = chat.ends_with("@newsletter");
-                self.tell_phone(&chat, move |client, jid| async move {
-                    // A channel also keeps its own mute on the server, which
-                    // WhatsApp Web toggles as the channel's Mute.
-                    if channel
-                        && let Err(error) = client
-                            .newsletter()
-                            .set_admin_mute(&jid, until.is_some())
-                            .await
-                    {
-                        log::debug!("channel mute not sent: {error}");
-                    }
-                    match until {
-                        None => client.chat_actions().unmute_chat(&jid).await,
-                        Some(0) => client.chat_actions().mute_chat(&jid).await,
-                        Some(seconds) => {
-                            client
-                                .chat_actions()
-                                .mute_chat_until(&jid, seconds * 1000)
-                                .await
-                        }
-                    }
-                    .map_err(|error| error.to_string())
-                });
-            }
+            Command::SetMuted(chat, until) => self.set_chat_muted(chat, until),
             Command::CreateLabel { name, color_hex } => self.create_label(name, color_hex),
             Command::UpdateLabel {
                 id,
@@ -1286,103 +839,11 @@ impl Worker {
                 }
                 self.emit_chat(&chat);
             }
-            Command::SetLocked(chat, locked) => {
-                let _ = self.archive.set_locked(&chat, locked);
-                self.emit_chat(&chat);
-                self.tell_phone(&chat, move |client, jid| async move {
-                    if locked {
-                        client.chat_actions().lock_chat(&jid).await
-                    } else {
-                        client.chat_actions().unlock_chat(&jid).await
-                    }
-                    .map_err(|error| error.to_string())
-                });
-            }
-            Command::PairWithPhone(phone) => {
-                let Some(client) = self.client.clone() else {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp yet")
-                            .into_owned(),
-                    ));
-                    return;
-                };
-                self.pairing_phone = Some(phone.clone());
-                self.pair_code = None;
-                let status = self.unlinked();
-                self.set_status(status);
-                let commands = self.commands.clone();
-                tokio::spawn(async move {
-                    let result = client
-                        .pair_with_code(PairCodeOptions {
-                            phone_number: phone,
-                            ..Default::default()
-                        })
-                        .await
-                        .map_err(|error| error.to_string());
-                    let _ = commands.send(Command::PairCode { result });
-                });
-            }
-            Command::PairCode { result } => match result {
-                Ok(code) => {
-                    self.pair_code = Some(code);
-                    let status = self.unlinked();
-                    self.set_status(status);
-                }
-                Err(error) => {
-                    self.pairing_phone = None;
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
-                            self.locale,
-                            "Could not link by phone number: {error}",
-                        )
-                        .replace("{error}", &error.to_string()),
-                    ));
-                    let status = self.unlinked();
-                    self.set_status(status);
-                }
-            },
-            Command::Unlink => {
-                let answered = if let Some(client) = self.client.clone() {
-                    // The logged-out event clears this side either way; a
-                    // phone that never confirmed may still list the device.
-                    // A link that does not answer must not hold the worker.
-                    match tokio::time::timeout(Duration::from_secs(15), client.logout()).await {
-                        Ok(report) => {
-                            if let whatsapp_rust::DeregistrationOutcome::Failed { source } =
-                                &report.deregistration
-                            {
-                                log::warn!("the phone did not confirm the unlink: {source}");
-                            }
-                            true
-                        }
-                        Err(_) => {
-                            log::warn!("unlinking timed out; clearing this side");
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-                // The client is dropped by now, so its session can be deleted.
-                if !answered {
-                    self.on_logged_out().await;
-                }
-            }
-            Command::RemoveAccount => {
-                // A link that does not answer must not keep the account:
-                // the folders go once the backend stops either way.
-                if let Some(client) = self.client.clone()
-                    && tokio::time::timeout(Duration::from_secs(15), client.logout())
-                        .await
-                        .is_err()
-                {
-                    log::warn!("unlinking a removed account timed out");
-                }
-                self.stop_bot().await;
-                // Before the account goes, so its warning does not outlive it.
-                self.retract_phone_silence();
-                self.emit(Event::AccountRemoved);
-            }
+            Command::SetLocked(chat, locked) => self.set_chat_locked(chat, locked),
+            Command::PairWithPhone(phone) => self.pair_with_phone(phone),
+            Command::PairCode { result } => self.pair_code_received(result),
+            Command::Unlink => self.unlink().await,
+            Command::RemoveAccount => self.remove_account().await,
             Command::Reconnect => {
                 if let Some(client) = self.client.clone() {
                     tokio::spawn(async move { client.reconnect_immediately().await });
@@ -1415,52 +876,7 @@ impl Worker {
                     self.handle_failed_group(chat, permanent);
                 }
             }
-            Command::Sent { chat, id, error } => {
-                let completed = self.interactive_sending.iter().find_map(
-                    |((pending_chat, source), pending_id)| {
-                        (pending_chat == &chat && pending_id == &id).then(|| source.clone())
-                    },
-                );
-                if let Some(message) = completed {
-                    self.interactive_sending
-                        .remove(&(chat.clone(), message.clone()));
-                    self.emit(Event::InteractiveReplyState {
-                        chat: chat.clone(),
-                        message,
-                        pending: false,
-                    });
-                }
-                if id.is_empty() {
-                    // This is a command failure, not a failed message send.
-                    if let Some(error) = error {
-                        self.emit(Event::Error(failure_text(self.locale, &error)));
-                    }
-                    return;
-                }
-                // A row filed before its upload may have moved to the chat's
-                // phone number since.
-                let chat = self.canonical_str(&chat);
-                let status = match &error {
-                    Some(_) => Delivery::Failed,
-                    None => Delivery::Sent,
-                };
-                if error.is_some() {
-                    // A failed send is never acked; a retry stores the row again.
-                    self.awaiting_ack.remove(&id);
-                }
-                let _ = self
-                    .archive
-                    .set_status(&chat, &id, status, crate::util::now());
-                self.emit_message(&chat, &id);
-                self.emit_chat(&chat);
-                self.advance_serial_forward(&id);
-                if let Some(error) = error {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Message not sent: {error}")
-                            .replace("{error}", &failure_text(self.locale, &error)),
-                    ));
-                }
-            }
+            Command::Sent { chat, id, error } => self.message_sent(chat, id, error),
             Command::Downloaded {
                 card,
                 chat,
@@ -1469,17 +885,7 @@ impl Worker {
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
             Command::MotionDownloaded { chat, id, result } => {
-                let result = result
-                    .and_then(|path| {
-                        let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
-                        self.record_download(path, saved)
-                    })
-                    .map_err(|error| failure_text(self.locale, &error));
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result,
-                });
+                self.motion_downloaded(chat, id, result)
             }
             Command::AvatarFetched {
                 id,
@@ -1523,45 +929,23 @@ impl Worker {
                 parent_group_jid,
                 is_parent_group,
                 is_default_sub_group,
-            } => {
-                if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0)
-                {
-                    return;
-                }
-                let _ = self.archive.set_group_community_meta(
-                    &chat,
-                    parent_group_jid.as_deref(),
-                    is_parent_group,
-                    is_default_sub_group,
-                );
-            }
+            } => self.group_community_meta(
+                chat,
+                request_generation,
+                parent_group_jid,
+                is_parent_group,
+                is_default_sub_group,
+            ),
             Command::CommunitiesLoaded {
                 session,
                 generation,
                 communities,
-            } => {
-                if session != self.account_session
-                    || generation != self.communities_refresh_generation
-                {
-                    return;
-                }
-                if let Err(error) = self.archive.save_communities(&communities) {
-                    log::warn!("could not save communities: {error}");
-                }
-                self.emit_chats();
-            }
+            } => self.communities_loaded(session, generation, communities),
             Command::CommunitiesRefreshFailed {
                 session,
                 generation,
                 error,
-            } => {
-                if session != self.account_session
-                    || generation != self.communities_refresh_generation
-                {
-                    return;
-                }
-                self.emit(Event::CommunitiesRefreshFailed(error));
-            }
+            } => self.communities_refresh_failed(session, generation, error),
             Command::JoinCommunitySubgroup {
                 community,
                 subgroup,
@@ -1571,47 +955,7 @@ impl Worker {
                 community,
                 subgroup,
                 result,
-            } => {
-                if session != self.account_session {
-                    return;
-                }
-                match result {
-                    Ok(()) => {
-                        let name = self.archive.communities().ok().and_then(|list| {
-                            list.into_iter().find(|c| c.id == community).and_then(|c| {
-                                c.subgroups
-                                    .into_iter()
-                                    .find(|sg| sg.id == subgroup)
-                                    .map(|sg| (sg.name, sg.is_default_sub_group))
-                            })
-                        });
-                        let (label, is_default) = name.unwrap_or_else(|| (subgroup.clone(), false));
-                        let _ = self.archive.ensure_chat(&subgroup, &label);
-                        let _ = self.archive.set_group_community_meta(
-                            &subgroup,
-                            Some(&community),
-                            false,
-                            is_default,
-                        );
-                        self.group_info_requested.remove(&subgroup);
-                        self.query_group_info(&subgroup);
-                        self.emit_chats();
-                        self.refresh_communities();
-                        self.emit(Event::SubgroupJoined {
-                            community,
-                            subgroup,
-                            error: None,
-                        });
-                    }
-                    Err(error) => {
-                        self.emit(Event::SubgroupJoined {
-                            community,
-                            subgroup,
-                            error: Some(error),
-                        });
-                    }
-                }
-            }
+            } => self.subgroup_joined(session, community, subgroup, result),
             Command::GroupInfo {
                 chat,
                 name,
