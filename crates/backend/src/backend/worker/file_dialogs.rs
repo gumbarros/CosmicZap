@@ -222,3 +222,122 @@ impl Worker {
         });
     }
 }
+
+/// The folder save dialogs last settled on, for the whole run and every
+/// account: a field per worker would forget it on an account switch, and
+/// the folder is the operating system's, not an account's (#1435).
+pub(super) fn shared_save_dir() -> Arc<std::sync::Mutex<Option<PathBuf>>> {
+    static SAVE_DIR: std::sync::OnceLock<Arc<std::sync::Mutex<Option<PathBuf>>>> =
+        std::sync::OnceLock::new();
+    SAVE_DIR
+        .get_or_init(|| Arc::new(std::sync::Mutex::new(None)))
+        .clone()
+}
+
+/// Where a save dialog opens: the folder the last one settled on while it is
+/// still there, else the user's Downloads (#1435).
+pub(super) fn save_dialog_dir(remembered: Option<PathBuf>) -> Option<PathBuf> {
+    remembered.filter(|dir| dir.is_dir()).or_else(|| {
+        directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
+    })
+}
+
+/// Whether `dir` belongs to the document portal, which stands in for the
+/// folder the person chose when the Flatpak cannot see it. It holds that one
+/// file, so a dialog opened there would show nothing else.
+pub(super) fn in_document_portal(dir: &Path) -> bool {
+    dir.starts_with("/run/flatpak/doc")
+        || dir
+            .strip_prefix("/run/user")
+            .is_ok_and(|rest| rest.iter().nth(1).is_some_and(|name| name == "doc"))
+}
+
+/// Note where a save dialog settled, for the next one (#1435).
+pub(super) fn note_save_dir(save_dir: &Arc<std::sync::Mutex<Option<PathBuf>>>, dir: &Path) {
+    if in_document_portal(dir) {
+        return;
+    }
+    if let Ok(mut remembered) = save_dir.lock() {
+        *remembered = Some(dir.to_path_buf());
+    }
+}
+
+/// The folder the last save dialog settled on, if any (#1435).
+pub(super) fn remembered_save_dir(
+    save_dir: &Arc<std::sync::Mutex<Option<PathBuf>>>,
+) -> Option<PathBuf> {
+    save_dir
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Copy `source` to `target`, skipping a target that is the source itself:
+/// `fs::copy` truncates the destination first, which would empty the file.
+pub(super) fn copy_unless_same_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    if is_same_file(source, target) {
+        return Ok(());
+    }
+    std::fs::copy(source, target)?;
+    Ok(())
+}
+
+/// Whether both paths already name one existing file, through links or case.
+pub(super) fn is_same_file(source: &Path, target: &Path) -> bool {
+    let (Ok(source_path), Ok(target_path)) = (source.canonicalize(), target.canonicalize()) else {
+        return false;
+    };
+    if source_path == target_path {
+        return true;
+    }
+    use std::os::unix::fs::MetadataExt;
+    if let (Ok(a), Ok(b)) = (std::fs::metadata(source), std::fs::metadata(target)) {
+        return a.dev() == b.dev() && a.ino() == b.ino();
+    }
+    false
+}
+
+/// Reserve each destination atomically, including when another save is racing
+/// us. Checking existence before fs::copy could still overwrite a user's file.
+pub(super) fn save_album_copy(
+    source: &Path,
+    folder: &Path,
+    name: &str,
+) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind;
+    let name = Path::new(name)
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "Invalid attachment name"))?;
+    let path = Path::new(name);
+    let stem = path.file_stem().unwrap_or(name).to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    let mut input = std::fs::File::open(source)?;
+    let mut number = 1usize;
+    loop {
+        let target = if number == 1 {
+            folder.join(name)
+        } else {
+            folder.join(format!("{stem} ({number}){extension}"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(mut output) => {
+                if let Err(error) = std::io::copy(&mut input, &mut output) {
+                    drop(output);
+                    let _ = std::fs::remove_file(&target);
+                    return Err(error);
+                }
+                drop(output);
+                return Ok(target);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}

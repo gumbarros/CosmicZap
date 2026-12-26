@@ -15,7 +15,7 @@ const UNREADABLE: &str = "Meta AI reply";
 
 /// The message inside a Meta AI invocation, unwrapped like the library's own
 /// wrappers.
-pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
+pub(crate) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
     base.bot_invoke_message
         .as_option()
         .and_then(|wrapper| wrapper.message.as_option())
@@ -23,7 +23,7 @@ pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
 }
 
 /// A rich response as the text it reads as.
-pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
+pub(crate) fn content(reply: &AIRichResponseMessage) -> Content {
     let parts: Vec<String> = reply.submessages.iter().filter_map(part).collect();
     if parts.is_empty() {
         return Content::Unsupported {

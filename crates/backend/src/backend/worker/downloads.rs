@@ -244,7 +244,7 @@ impl Worker {
             return;
         };
         let original = message.base_message();
-        let Some(base) = interactive::download_base(original, card) else {
+        let Some(base) = crate::messages::interactive::download_base(original, card) else {
             self.downloaded(
                 chat,
                 id,

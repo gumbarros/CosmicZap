@@ -1,6 +1,7 @@
 //! Link previews on outgoing and received text.
 
 use super::*;
+use crate::model::LinkPreview;
 
 #[test]
 fn link_previews_and_mentions_come_from_extended_text() {

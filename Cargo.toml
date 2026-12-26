@@ -20,6 +20,7 @@ cosmiczap-core = { path = "crates/core" }
 cosmiczap-engine = { path = "crates/engine" }
 cosmiczap-i18n = { path = "crates/i18n" }
 cosmiczap-media = { path = "crates/media" }
+cosmiczap-messages = { path = "crates/messages" }
 cosmiczap-model = { path = "crates/model" }
 cosmiczap-net = { path = "crates/net" }
 

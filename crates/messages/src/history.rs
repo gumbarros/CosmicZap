@@ -3,149 +3,149 @@
 use super::*;
 
 /// Decoded history chunk waiting to be canonicalized and archived.
-pub(super) struct ParsedHistory {
-    pub(super) chats: Vec<ParsedChat>,
-    pub(super) push_names: Vec<(String, String)>,
-    pub(super) lids: Vec<(String, String)>,
+pub struct ParsedHistory {
+    pub chats: Vec<ParsedChat>,
+    pub push_names: Vec<(String, String)>,
+    pub lids: Vec<(String, String)>,
     /// Recent phone stickers included with history sync.
-    pub(super) stickers: Vec<wa::StickerMetadata>,
+    pub stickers: Vec<wa::StickerMetadata>,
 }
 
-pub(super) struct ParsedChat {
-    pub(super) diagnostics: HistoryDiagnostics,
-    pub(super) id: String,
-    pub(super) name: Option<String>,
-    pub(super) unread: Option<u32>,
+pub struct ParsedChat {
+    pub diagnostics: HistoryDiagnostics,
+    pub id: String,
+    pub name: Option<String>,
+    pub unread: Option<u32>,
     /// The phone's unread mark; `None` when the chunk omits it.
-    pub(super) marked_unread: Option<bool>,
+    pub marked_unread: Option<bool>,
     /// `None` means the history chunk omitted archive metadata.
-    pub(super) archived: Option<bool>,
-    pub(super) pinned_at: Option<i64>,
+    pub archived: Option<bool>,
+    pub pinned_at: Option<i64>,
     /// Outer None means the history chunk omitted mute metadata.
-    pub(super) muted_until: Option<Option<i64>>,
+    pub muted_until: Option<Option<i64>>,
     /// `None` means the history chunk omitted lock metadata.
-    pub(super) locked: Option<bool>,
-    pub(super) ephemeral_expiration: Option<u32>,
-    pub(super) ephemeral_setting_timestamp: Option<i64>,
-    pub(super) last_activity: i64,
-    pub(super) pn_jid: Option<String>,
-    pub(super) lid_jid: Option<String>,
+    pub locked: Option<bool>,
+    pub ephemeral_expiration: Option<u32>,
+    pub ephemeral_setting_timestamp: Option<i64>,
+    pub last_activity: i64,
+    pub pn_jid: Option<String>,
+    pub lid_jid: Option<String>,
     /// Whether the phone reports more available history.
-    pub(super) more_on_phone: Option<bool>,
-    pub(super) messages: Vec<ParsedMessage>,
-    pub(super) revoked: Vec<String>,
-    pub(super) poll_updates: Vec<HistoryPollUpdate>,
-    pub(super) reactions: Vec<HistoryReaction>,
-    pub(super) clips: Vec<HistoryClip>,
-    pub(super) pins: Vec<HistoryPin>,
+    pub more_on_phone: Option<bool>,
+    pub messages: Vec<ParsedMessage>,
+    pub revoked: Vec<String>,
+    pub poll_updates: Vec<HistoryPollUpdate>,
+    pub reactions: Vec<HistoryReaction>,
+    pub clips: Vec<HistoryClip>,
+    pub pins: Vec<HistoryPin>,
 }
 
 /// A motion photo's clip from history, filed for its photo.
-pub(super) struct HistoryClip {
-    pub(super) parent: String,
-    pub(super) sender: Option<String>,
-    pub(super) from_me: bool,
-    pub(super) raw: Vec<u8>,
+pub struct HistoryClip {
+    pub parent: String,
+    pub sender: Option<String>,
+    pub from_me: bool,
+    pub raw: Vec<u8>,
 }
 
 /// Counts only. Never put message keys, bodies, names, or raw protobufs here:
 /// this summary is safe to request from a user's ordinary application log.
 #[derive(Debug, Default)]
-pub(super) struct HistoryDiagnostics {
-    pub(super) entries: usize,
-    pub(super) missing_envelope: usize,
-    pub(super) missing_key: usize,
-    pub(super) missing_body: usize,
-    pub(super) ciphertext_stubs: usize,
-    pub(super) futureproof_body: usize,
-    pub(super) edited_wrappers: usize,
-    pub(super) edit_snapshots: usize,
-    pub(super) rekeyed_edit_snapshots: usize,
-    pub(super) invalid_edits: usize,
-    pub(super) edit_without_key: usize,
-    pub(super) edit_without_body: usize,
-    pub(super) encrypted_edits: usize,
-    pub(super) other_protocol: usize,
-    pub(super) unclassified: usize,
-    pub(super) standalone_pins: usize,
-    pub(super) pin_metadata: usize,
-    pub(super) pin_add_ons: usize,
+pub struct HistoryDiagnostics {
+    pub entries: usize,
+    pub missing_envelope: usize,
+    pub missing_key: usize,
+    pub missing_body: usize,
+    pub ciphertext_stubs: usize,
+    pub futureproof_body: usize,
+    pub edited_wrappers: usize,
+    pub edit_snapshots: usize,
+    pub rekeyed_edit_snapshots: usize,
+    pub invalid_edits: usize,
+    pub edit_without_key: usize,
+    pub edit_without_body: usize,
+    pub encrypted_edits: usize,
+    pub other_protocol: usize,
+    pub unclassified: usize,
+    pub standalone_pins: usize,
+    pub pin_metadata: usize,
+    pub pin_add_ons: usize,
 }
 
-pub(super) struct HistoryPollUpdate {
-    pub(super) id: String,
-    pub(super) sender: Option<String>,
-    pub(super) from_me: bool,
-    pub(super) timestamp: i64,
-    pub(super) update: wa::message::PollUpdateMessage,
+pub struct HistoryPollUpdate {
+    pub id: String,
+    pub sender: Option<String>,
+    pub from_me: bool,
+    pub timestamp: i64,
+    pub update: wa::message::PollUpdateMessage,
 }
 
 /// A pin or unpin the phone's history carries for one message.
-pub(super) struct HistoryPin {
-    pub(super) target: String,
-    pub(super) pinned: bool,
-    pub(super) duration_secs: u32,
-    pub(super) at: i64,
+pub struct HistoryPin {
+    pub target: String,
+    pub pinned: bool,
+    pub duration_secs: u32,
+    pub at: i64,
     /// Who pinned it, for the notice the chat shows.
-    pub(super) pinner: crate::archive::Pinner,
+    pub pinner: Pinner,
 }
 
 /// Standalone reaction from history, applied after the parent row is stored.
-pub(super) struct HistoryReaction {
-    pub(super) target: String,
-    pub(super) sender: Option<String>,
-    pub(super) from_me: bool,
-    pub(super) body: HistoryReactionBody,
+pub struct HistoryReaction {
+    pub target: String,
+    pub sender: Option<String>,
+    pub from_me: bool,
+    pub body: HistoryReactionBody,
     /// When it was sent, in milliseconds.
-    pub(super) sent_at: i64,
+    pub sent_at: i64,
 }
 
-pub(super) enum HistoryReactionBody {
+pub enum HistoryReactionBody {
     Plain(String),
     Encrypted { payload: Vec<u8>, iv: Vec<u8> },
 }
 
-pub(super) struct ParsedMessage {
-    pub(super) id: String,
-    pub(super) sender: Option<String>,
-    pub(super) from_me: bool,
-    pub(super) push_name: Option<String>,
-    pub(super) timestamp: i64,
-    pub(super) history_order: Option<i64>,
-    pub(super) edited: bool,
-    pub(super) content: Content,
-    pub(super) status: Delivery,
-    pub(super) quoted: Option<Quoted>,
-    pub(super) reactions: Vec<(Option<String>, bool, String)>,
-    pub(super) mentions: Vec<String>,
-    pub(super) forwarded: bool,
-    pub(super) thumbnail: Option<Vec<u8>>,
-    pub(super) raw: Vec<u8>,
-    pub(super) poll_secret: Option<Vec<u8>>,
-    pub(super) poll_votes: Vec<wa::PollUpdate>,
+pub struct ParsedMessage {
+    pub id: String,
+    pub sender: Option<String>,
+    pub from_me: bool,
+    pub push_name: Option<String>,
+    pub timestamp: i64,
+    pub history_order: Option<i64>,
+    pub edited: bool,
+    pub content: Content,
+    pub status: Delivery,
+    pub quoted: Option<Quoted>,
+    pub reactions: Vec<(Option<String>, bool, String)>,
+    pub mentions: Vec<String>,
+    pub forwarded: bool,
+    pub thumbnail: Option<Vec<u8>>,
+    pub raw: Vec<u8>,
+    pub poll_secret: Option<Vec<u8>>,
+    pub poll_votes: Vec<wa::PollUpdate>,
     /// The phone's per-recipient receipts for one of our messages. A group's
     /// list may name only some of its members.
-    pub(super) receipts: Vec<wa::UserReceipt>,
+    pub receipts: Vec<wa::UserReceipt>,
     /// An edit made before linking that history carries encrypted with the
     /// original's secret (#582). The worker opens it before filing, and the
     /// row's body comes from it; one it cannot open is not filed.
-    pub(super) sealed_edit: Option<SealedEdit>,
+    pub sealed_edit: Option<SealedEdit>,
     /// The id the latest edit went out under, when the history entry's own
     /// key names it rather than the message. Receipts may name only it.
-    pub(super) edit_id: Option<String>,
+    pub edit_id: Option<String>,
 }
 
 /// An encrypted MESSAGE_EDIT from history, still to be opened. Its message
 /// is filed under the edited message's id, as a full snapshot.
-pub(super) struct SealedEdit {
-    pub(super) payload: Vec<u8>,
-    pub(super) iv: Vec<u8>,
+pub struct SealedEdit {
+    pub payload: Vec<u8>,
+    pub iv: Vec<u8>,
     /// The history entry's own message secret, which may be the original's.
-    pub(super) entry_secret: Option<Vec<u8>>,
+    pub entry_secret: Option<Vec<u8>>,
 }
 
 /// Decodes a history chunk off the worker thread.
-pub(super) fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
+pub fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
     let mut stream = HistorySyncStream::new(compressed, MAX_DECOMPRESSED);
     let mut chats = Vec::new();
     loop {
@@ -178,11 +178,7 @@ pub(super) fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> 
 /// Gives a history row opened from an encrypted edit the edited body, as a
 /// full snapshot: its content, reply, mentions and raw message, keeping the
 /// history entry's time and order. False when the body shows nothing.
-pub(super) fn fill_from_edit(
-    message: &mut ParsedMessage,
-    body: &wa::Message,
-    secret: Vec<u8>,
-) -> bool {
+pub fn fill_from_edit(message: &mut ParsedMessage, body: &wa::Message, secret: Vec<u8>) -> bool {
     let Some(content) = classify(body) else {
         return false;
     };
@@ -199,7 +195,7 @@ pub(super) fn fill_from_edit(
 }
 
 /// The message a history message replies to, as its context names it.
-pub(super) fn history_quote(base: &wa::Message) -> Option<Quoted> {
+pub(crate) fn history_quote(base: &wa::Message) -> Option<Quoted> {
     let context = context_of(base)?;
     let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
     let content = context.quoted_message.as_option().and_then(classify);
@@ -215,7 +211,7 @@ pub(super) fn history_quote(base: &wa::Message) -> Option<Quoted> {
 }
 
 /// Converts supported protocol message content into local display types, retaining quoted source metadata.
-pub(super) fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
+pub fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
     let mut diagnostics = HistoryDiagnostics {
         entries: conversation.messages.len(),
         ..Default::default()
@@ -427,7 +423,7 @@ pub(super) fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
                     pinned,
                     duration_secs,
                     at: timestamp,
-                    pinner: crate::archive::Pinner {
+                    pinner: Pinner {
                         by_me: from_me,
                         sender: sender.clone().unwrap_or_default(),
                     },
@@ -635,7 +631,7 @@ pub(super) fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
 /// A history snapshot can attach a pin to the message it affects. Use the
 /// message's archive id, which may differ from the outer key for an edit.
 /// The add-on key, when present, names the action and its author.
-pub(super) fn read_attached_history_pins(
+pub(crate) fn read_attached_history_pins(
     info: &wa::WebMessageInfo,
     target: &str,
     diagnostics: &mut HistoryDiagnostics,
@@ -659,7 +655,7 @@ pub(super) fn read_attached_history_pins(
             pinned,
             duration_secs: duration,
             at,
-            pinner: crate::archive::Pinner {
+            pinner: Pinner {
                 by_me: actor.and_then(|key| key.from_me).unwrap_or(false),
                 sender: actor
                     .and_then(|key| key.participant.clone().or_else(|| key.remote_jid.clone()))

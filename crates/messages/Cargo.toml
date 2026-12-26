@@ -1,0 +1,16 @@
+[package]
+name = "cosmiczap-messages"
+description = "CosmicZap message reading: protobufs and history into application types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+cosmiczap-model.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+whatsapp-rust.workspace = true

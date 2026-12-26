@@ -10,6 +10,7 @@ use cosmiczap_calls::calls;
 use cosmiczap_engine::voice;
 use cosmiczap_i18n::i18n;
 use cosmiczap_media::animation;
+use cosmiczap_messages as messages;
 #[cfg(test)]
 use cosmiczap_model::markup;
 use cosmiczap_model::{

@@ -19,7 +19,8 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   `impl Worker` block, its helpers, and, where it has state of its own, a small
   struct that `Worker` holds (`self.presence.wanted`, `self.older.pending`).
   `commands.rs` and `events.rs` only route a `Command` or a protocol event: put
-  the work in the topic's module. Tests shared across topics are in
+  the work in the topic's module. Reading that needs neither the worker nor the
+  archive goes in `crates/messages`, which a worker change does not rebuild. Tests shared across topics are in
   `worker/tests/` and `worker/receipt_tests/`.
 - Several WhatsApp accounts may be linked in one process. Each account has
   its own folder under `state/accounts/<id>/` (`session.db`, `archive.db`,
@@ -79,7 +80,7 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   reading the window's rows made a long catch-up quadratic.
   `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
 - `crates/model/src/model.rs` holds the app's own types. Views never touch a protobuf;
-  the worker translates in `classify()` and `parse_conversation()`.
+  `crates/messages` translates in `classify()` and `parse_conversation()`.
 - The picture editor (`ui/image_editor.rs`) keeps marks (`model::Mark`) apart
   from the pixels, in the source's own pixels before any turn, so they stay
   undoable when it opens again. `backend/picture_edit.rs` draws them with
@@ -124,10 +125,11 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   replayed mutations means a phone without favorites. A blind write would
   replace the phone's list. Channels are never favorites. The Favorites chip
   follows the list order; pins stay global and first in every chip.
-- Interactive messages are parsed in `backend/worker/interactive.rs`. Views receive
+- Interactive messages are parsed in `crates/messages/src/interactive.rs`. Views receive
   labels and local capabilities, never protocol option ids. `ReplyInteractive`
   carries only the archived message id and visible button/choice indices;
-  `interactive/replies.rs` re-resolves them from raw protobuf and uses the library's
+  `backend/worker/interactive/replies.rs` re-resolves them from raw protobuf (the reply
+  itself is built in `crates/messages/src/interactive/replies.rs`) and uses the library's
   quote context and normal send path. Only known quick replies and single-select
   lists may send responses. Copy-code actions stay local. Do not turn arbitrary
   flow JSON into replies or fall back to sending its visible label as plain text.

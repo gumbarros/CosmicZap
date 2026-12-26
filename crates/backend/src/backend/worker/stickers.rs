@@ -67,19 +67,6 @@ pub(super) fn filehash_of_hash(hash: &str) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(digest_of_hash(hash)?))
 }
 
-/// How a WhatsApp sticker pack message reads in a chat.
-pub(super) fn sticker_pack_content(pack: &wa::message::StickerPackMessage) -> Content {
-    Content::StickerPack {
-        name: pack.name.clone().unwrap_or_default(),
-        publisher: pack.publisher.clone().unwrap_or_default(),
-        count: pack.stickers.len() as u32,
-        caption: pack
-            .caption
-            .clone()
-            .filter(|caption| !caption.trim().is_empty()),
-    }
-}
-
 /// WhatsApp accepts at most this many stickers in one pack.
 const PACK_LIMIT: usize = 60;
 

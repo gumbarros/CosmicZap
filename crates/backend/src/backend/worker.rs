@@ -13,8 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::features::PresencePolicy;
 use whatsapp_rust::features::message_edit::{
-    SecretEncKind, decrypt_secret_encrypted_with_fallback, extract_envelope,
-    extract_secret_encrypted,
+    SecretEncKind, decrypt_secret_encrypted_with_fallback, extract_secret_encrypted,
 };
 use whatsapp_rust::media::{
     AudioOptions, DocumentOptions, ImageOptions, VideoOptions, audio_message, document_message,
@@ -31,7 +30,6 @@ use whatsapp_rust::types::message::{AddressingMode, EncMediaType, MessageInfo, M
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::download::{DownloadWriter, Downloadable};
-use whatsapp_rust::wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
 use whatsapp_rust::wacore::iq::abprops;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore_binary::jid::JidExt;
@@ -41,7 +39,6 @@ use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest};
 mod archive_chats;
 mod blocking;
 mod bot_names;
-mod bot_replies;
 mod calls;
 #[cfg(test)]
 mod catch_up_bench;
@@ -84,14 +81,11 @@ mod link_preview;
 mod link_preview_setting;
 mod link_watch;
 mod live_location;
-mod media_paths;
 mod mentions;
 mod message_secrets;
 mod new_group;
 mod outgoing;
 mod pages;
-mod parse;
-mod parse_history;
 mod phone_history;
 mod picture_editor;
 mod pins;
@@ -123,14 +117,12 @@ mod write_batching;
 use account_privacy::*;
 use avatars::*;
 use failures::*;
+#[cfg(test)]
+use file_dialogs::*;
 use forwarding::*;
 #[cfg(test)]
 use gifs::*;
-use live_location::*;
-use media_paths::*;
 use outgoing::*;
-use parse::*;
-use parse_history::*;
 use phone_history::*;
 use presence::*;
 use receipts::*;
@@ -157,10 +149,11 @@ use super::{
     read_sync::ReadSync,
 };
 use crate::archive::Archive;
+use crate::messages::{history::*, live_location::*, media_paths::*, parse::*};
 use crate::model::UploadGate;
 use crate::model::{
     ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, ChatKind, Contact, Content, Delivery, Gif, GifError,
-    GifPage, LIVE_LOCATION_LIMIT, LinkPreview, Media, MentionRef, Message, Quoted, Reaction,
+    GifPage, LIVE_LOCATION_LIMIT, Media, MentionRef, Message, Quoted, Reaction,
 };
 use crate::paths::AccountDirs;
 use crate::privacy::{self, PrivacyChoice, PrivacyKind};
@@ -1340,39 +1333,6 @@ fn keeps_its_name(chat: &Chat) -> bool {
         || (crate::model::is_bot(&chat.id) && !bot_names::needs_bot_name(chat))
 }
 
-fn seconds(timestamp: i64) -> i64 {
-    if timestamp > 100_000_000_000 {
-        timestamp / 1000
-    } else {
-        timestamp.max(0)
-    }
-}
-
-impl BaseMessage for wa::Message {
-    fn base_message(&self) -> &wa::Message {
-        let mut current = self;
-        macro_rules! peel {
-            ($field:ident) => {
-                if let Some(inner) = current
-                    .$field
-                    .as_option()
-                    .and_then(|wrapper| wrapper.message.as_option())
-                {
-                    current = inner;
-                }
-            };
-        }
-        peel!(device_sent_message);
-        peel!(ephemeral_message);
-        peel!(view_once_message);
-        peel!(view_once_message_v2);
-        peel!(view_once_message_v2_extension);
-        peel!(document_with_caption_message);
-        peel!(edited_message);
-        current
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -1396,9 +1356,3 @@ mod older_history_tests;
 
 #[cfg(test)]
 mod gif_pagination_tests;
-
-#[cfg(test)]
-mod lottie_sticker_tests;
-
-#[cfg(test)]
-mod extended_poll_tests;
