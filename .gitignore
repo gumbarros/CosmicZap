@@ -9,6 +9,3 @@
 
 /dist/
 
-# Reversa
-.reversa/config.user.toml
-_reversa_sdd/
