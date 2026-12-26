@@ -28,8 +28,6 @@ jobs:
       - uses: actions/checkout@v7
       - name: Dependency sources
         run: python3 .github/scripts/check-dependency-sources.py
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - name: Build dependencies
         run: |
           sudo apt-get update
