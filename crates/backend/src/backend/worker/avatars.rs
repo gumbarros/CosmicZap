@@ -48,6 +48,7 @@ impl Worker {
             ));
             return;
         };
+        let session = self.account_session;
         let commands = self.commands.clone();
         let events = self.events.clone();
         let waker = self.waker.clone();
@@ -56,6 +57,7 @@ impl Worker {
             match client.profile().set_profile_picture(bytes).await {
                 Ok(_) => {
                     let _ = commands.send(Command::ProfileSaved {
+                        session,
                         name: None,
                         about: None,
                         picture: true,

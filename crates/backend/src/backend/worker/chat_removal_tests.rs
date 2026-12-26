@@ -934,6 +934,31 @@ async fn a_chat_is_deleted_here_only_after_the_phone_deleted_it() {
 }
 
 #[tokio::test]
+async fn delete_chat_refuses_when_its_messages_cannot_be_read() {
+    let (mut worker, events, mut inbox, _) = receipt_tests::worker();
+    let directory = tempfile::tempdir().unwrap();
+    worker.client = Some(tests::offline_client(&directory).await);
+    worker.apply_history(history(CHAT, &[100, 200]), true);
+    crate::archive::tests::set_message_read_failure(&worker.archive, true);
+    assert!(worker.archive.messages(CHAT, None, 1).is_err());
+
+    worker
+        .handle_command(Command::DeleteChat(CHAT.into()))
+        .await;
+
+    assert!(events.try_iter().any(|event| matches!(
+        event,
+        Event::Error(error) if error == "Could not read this chat's messages. Try again"
+    )));
+    tokio::task::yield_now().await;
+    assert!(inbox.try_recv().is_err());
+
+    crate::archive::tests::set_message_read_failure(&worker.archive, false);
+    assert!(worker.archive.chat(CHAT).unwrap().is_some());
+    assert_eq!(stored(&worker, CHAT), ["m100", "m200"]);
+}
+
+#[tokio::test]
 async fn a_chat_is_cleared_here_only_after_the_phone_cleared_it() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     worker.apply_history(history(CHAT, &[100, 200]), true);

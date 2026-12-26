@@ -4038,6 +4038,17 @@ pub mod tests {
         }).unwrap();
     }
 
+    pub fn set_message_read_failure(archive: &super::Archive, fail: bool) {
+        archive
+            .connection
+            .execute_batch(if fail {
+                "ALTER TABLE messages RENAME TO unreadable_messages"
+            } else {
+                "ALTER TABLE unreadable_messages RENAME TO messages"
+            })
+            .unwrap();
+    }
+
     pub fn set_message_deletion_failure(archive: &super::Archive, fail: bool) {
         archive.connection.execute_batch(if fail {
             "CREATE TRIGGER reject_message_deletion BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"

@@ -522,10 +522,15 @@ impl Worker {
                 result,
             } => self.timer_set(chat, session, seconds, result),
             Command::ProfileSaved {
+                session,
                 name,
                 about,
                 picture,
-            } => self.profile_saved(name, about, picture),
+            } => {
+                if session == self.account_session {
+                    self.profile_saved(name, about, picture);
+                }
+            }
             Command::PickNotificationSound { mention, root } => {
                 self.pick_notification_sound(mention, root)
             }

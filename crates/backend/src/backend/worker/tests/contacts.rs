@@ -311,6 +311,7 @@ async fn a_saved_profile_updates_our_name_and_about() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     worker
         .handle_command(Command::ProfileSaved {
+            session: worker.account_session,
             name: Some("Carmine".into()),
             about: Some("Busy".into()),
             picture: false,
@@ -326,6 +327,7 @@ async fn a_saved_profile_updates_our_name_and_about() {
     // Clearing the About keeps the name.
     worker
         .handle_command(Command::ProfileSaved {
+            session: worker.account_session,
             name: None,
             about: Some(String::new()),
             picture: false,
@@ -337,6 +339,42 @@ async fn a_saved_profile_updates_our_name_and_about() {
         worker.archive.meta("me_about").unwrap().as_deref(),
         Some("")
     );
+}
+
+#[tokio::test]
+async fn a_saved_profile_from_an_old_session_is_ignored() {
+    let (mut worker, events, _, _) = receipt_tests::worker();
+    let session = worker.account_session;
+    worker.account_session += 1;
+    worker.archive.set_meta("me_name", "New name").unwrap();
+    worker.archive.set_meta("me_about", "New about").unwrap();
+    worker.own.name = Some("New name".into());
+    worker.own.about = Some("New about".into());
+    let avatar = worker.avatar_file(&worker.me(), false);
+    std::fs::create_dir_all(avatar.parent().unwrap()).unwrap();
+    std::fs::write(&avatar, b"new account's picture").unwrap();
+
+    worker
+        .handle_command(Command::ProfileSaved {
+            session,
+            name: Some("Old name".into()),
+            about: Some("Old about".into()),
+            picture: true,
+        })
+        .await;
+
+    assert_eq!(
+        worker.archive.meta("me_name").unwrap().as_deref(),
+        Some("New name")
+    );
+    assert_eq!(
+        worker.archive.meta("me_about").unwrap().as_deref(),
+        Some("New about")
+    );
+    assert_eq!(worker.own.name.as_deref(), Some("New name"));
+    assert_eq!(worker.own.about.as_deref(), Some("New about"));
+    assert!(avatar.is_file(), "the new account keeps its picture");
+    assert!(events.try_recv().is_err());
 }
 
 /// A business on WhatsApp's Cloud API answers from a hosted device

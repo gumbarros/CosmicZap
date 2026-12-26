@@ -896,6 +896,7 @@ pub enum Command {
     },
     /// Internal: the server accepted a profile change.
     ProfileSaved {
+        session: u64,
         name: Option<String>,
         about: Option<String>,
         picture: bool,

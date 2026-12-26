@@ -671,8 +671,17 @@ impl Worker {
             ));
             return;
         };
-        let through =
-            clear_boundary(self.archive.messages(&chat, None, 1)).unwrap_or_else(crate::util::now);
+        let Some(through) = clear_boundary(self.archive.messages(&chat, None, 1)) else {
+            log::warn!("could not read the boundary of a chat to delete");
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "Could not read this chat's messages. Try again",
+                )
+                .into_owned(),
+            ));
+            return;
+        };
         let commands = self.commands.clone();
         tokio::spawn(async move {
             let deleted = client

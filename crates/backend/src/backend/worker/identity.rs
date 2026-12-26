@@ -417,6 +417,7 @@ impl Worker {
             ));
             return;
         };
+        let session = self.account_session;
         let commands = self.commands.clone();
         let events = self.events.clone();
         let waker = self.waker.clone();
@@ -455,6 +456,7 @@ impl Worker {
             }
             if saved_name.is_some() || saved_about.is_some() {
                 let _ = commands.send(Command::ProfileSaved {
+                    session,
                     name: saved_name,
                     about: saved_about,
                     picture: false,
