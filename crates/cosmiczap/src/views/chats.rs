@@ -1132,11 +1132,11 @@ pub fn key(model: &mut Model, key: &Key) -> bool {
 pub fn compact(model: &Model) -> Element<'_> {
     let app = &model.app;
     if !app.locked_folder_open() && app.secret_code_matched() {
-        return look::icon_button(
+        return super::rail::centred(look::icon_button(
             "changes-allow-symbolic",
             model.tr("Locked chats"),
             Some(Message::Do(Action::OpenLockedFolder)),
-        );
+        ));
     }
     let order = app.visible_chat_indices();
     let total = order.len();
@@ -1169,14 +1169,11 @@ pub fn compact(model: &Model) -> Element<'_> {
             .class(theme::Button::Icon)
             .name(announcement(model, &title, chat))
             .on_press(Message::Batch(press));
-        widget::tooltip(
+        super::rail::centred(widget::tooltip(
             button,
             widget::text::caption(title),
             widget::tooltip::Position::Right,
-        )
-        .apply(widget::container)
-        .center_x(Length::Fill)
-        .into()
+        ))
     })
 }
 

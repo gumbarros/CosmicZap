@@ -843,11 +843,18 @@ fn transcript<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
             })
         });
     let list = menu::context_when(
-        widget::mouse_area(list).on_press(edit("read done", |model| {
-            if model.app.selection.is_none() {
-                model.app.actions.push(Action::FocusComposer);
-            }
-        })),
+        widget::mouse_area(list)
+            .on_press(edit("read done", |model| {
+                if model.app.selection.is_none() {
+                    model.app.actions.push(Action::FocusComposer);
+                }
+            }))
+            .on_enter(edit("pointer over transcript", |model| {
+                model.pointer_in_transcript = true;
+            }))
+            .on_exit(edit("leave transcript", |model| {
+                model.pointer_in_transcript = false;
+            })),
         model.value(message::BUBBLE).is_empty(),
         || {
             vec![item(
@@ -920,6 +927,9 @@ fn wallpaper(model: &Model, width: f32) -> Element<'_> {
                 widget::svg(handle.clone())
                     .width(Length::Fixed(TILE.0))
                     .height(Length::Fixed(TILE.1))
+                    // The last row and column get only the space that is
+                    // left: cut those tiles rather than shrink them.
+                    .content_fit(cosmic::iced::ContentFit::None)
                     .opacity(ink.a)
                     .class(theme::Svg::custom(move |_| {
                         cosmic::iced::widget::svg::Style {

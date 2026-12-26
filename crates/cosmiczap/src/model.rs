@@ -31,6 +31,8 @@ pub enum Message {
     Batch(Vec<Message>),
     /// The pointer's main button went up, wherever it was.
     PointerUp,
+    /// The pointer came into the window, or left it.
+    PointerInside(bool),
     Composer(text_editor::Action),
     /// The core asked for a frame.
     Wake,
@@ -98,6 +100,10 @@ pub struct Model {
     pub rendered: Option<crate::views::picture_editor::Rendered>,
     pub size: Size,
     pub focused: bool,
+    /// Whether the pointer is in the window, and in the open chat's list.
+    /// A message under it is not told when it leaves either one directly.
+    pub pointer_inside: bool,
+    pub pointer_in_transcript: bool,
     pub maximized: bool,
     pub modifiers: keyboard::Modifiers,
     /// The message editor. `App::composer` follows it after every keystroke.
@@ -157,6 +163,8 @@ impl Model {
             rendered: None,
             size: Size::new(1100.0, 760.0),
             focused: true,
+            pointer_inside: true,
+            pointer_in_transcript: false,
             maximized: false,
             modifiers: keyboard::Modifiers::default(),
             composer: text_editor::Content::new(),

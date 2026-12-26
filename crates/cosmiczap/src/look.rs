@@ -132,9 +132,25 @@ pub fn badge<'a>(count: u32, quiet: bool) -> Element<'a> {
     } else {
         count.to_string()
     };
-    widget::text::caption_heading(label)
-        .apply(widget::container)
-        .padding([1, 7])
+    pill(widget::text::caption_heading(label), [1, 7], quiet)
+}
+
+/// A count small enough to sit on the corner of an icon without hiding it.
+pub fn small_badge<'a>(count: u32) -> Element<'a> {
+    let label = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let label = widget::text::caption_heading(label)
+        .size(9)
+        .line_height(cosmic::iced::widget::text::LineHeight::Absolute(12.into()));
+    pill(label, [0, 4], false)
+}
+
+fn pill<'a>(label: impl Into<Element<'a>>, padding: [u16; 2], quiet: bool) -> Element<'a> {
+    widget::container(label)
+        .padding(padding)
         .align_x(Alignment::Center)
         .class(theme::Container::custom(move |theme| {
             let cosmic = theme.cosmic();

@@ -120,6 +120,8 @@ fn listen(event: event::Event, status: event::Status, id: window::Id) -> Option<
         event::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some(Message::PointerUp)
         }
+        event::Event::Mouse(mouse::Event::CursorEntered) => Some(Message::PointerInside(true)),
+        event::Event::Mouse(mouse::Event::CursorLeft) => Some(Message::PointerInside(false)),
         _ => None,
     }
 }
@@ -147,6 +149,16 @@ fn history(action: Action) -> Message {
     })
 }
 
+/// Keeps libcosmic's own navigation bar off. The rail stands in for it, and
+/// while it counts as open, even empty, libcosmic moves the content 8 pixels
+/// right, out of line with the header's sidebar button. A window that was
+/// narrow and becomes wide has it on again.
+fn without_nav_bar(core: &mut Core) {
+    if core.nav_bar_active() {
+        core.nav_bar_set_toggled(false);
+    }
+}
+
 impl Application for Shell {
     type Executor = cosmic::executor::Default;
     type Flags = Flags;
@@ -166,6 +178,7 @@ impl Application for Shell {
         let host = new_host(&flags.waker, &wake);
         core.window.use_template = true;
         core.window.show_maximize = true;
+        without_nav_bar(&mut core);
         let window = (!flags.start_hidden)
             .then(|| core.main_window_id())
             .flatten();
@@ -267,6 +280,10 @@ impl Application for Shell {
                 self.title.clear();
                 Task::none()
             }
+            Message::PointerInside(inside) => {
+                self.model.pointer_inside = inside;
+                return Task::none();
+            }
             Message::PointerUp => {
                 // Only a sweep over messages waits for the button.
                 if self.model.values.remove(views::message::SWEEP).is_none() {
@@ -338,6 +355,7 @@ impl Shell {
                 Task::none()
             }
             Message::PointerUp
+            | Message::PointerInside(_)
             | Message::Wake
             | Message::Window(..)
             | Message::Opened(_)
@@ -348,6 +366,7 @@ impl Shell {
     /// Runs the core once and does what it asks of the window.
     fn frame(&mut self, user_input: bool, close_requested: bool) -> Task {
         self.model.take_asked();
+        without_nav_bar(&mut self.core);
         let Some(window) = self.window else {
             return self.headless();
         };

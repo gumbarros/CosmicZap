@@ -9,11 +9,23 @@ use crate::model::{Element, Message, Model};
 use cosmiczap_core::model::{Action, Page, SidebarDisplayMode};
 use cosmiczap_core::ui::rail::Destination;
 
+/// The column every icon and avatar is centred in, under the header's own
+/// sidebar button.
 pub(super) const WIDTH: f32 = 56.0;
+/// The rail standing in for the chat list: room for its scrollbar beside the
+/// avatars.
+const COMPACT_WIDTH: f32 = 64.0;
+
+/// Centres `face` in the icon column, whatever the rail's width.
+pub(super) fn centred<'a>(face: impl Into<Element<'a>>) -> Element<'a> {
+    widget::container(face)
+        .center_x(Length::Fixed(WIDTH))
+        .into()
+}
 
 pub fn view(model: &Model) -> Element<'_> {
     let app = &model.app;
-    let button = |destination: &Destination| button(model, *destination);
+    let button = |destination: &Destination| centred(button(model, *destination));
     let top = [
         Destination::Chats,
         Destination::Calls,
@@ -30,13 +42,17 @@ pub fn view(model: &Model) -> Element<'_> {
     let mut column = widget::column::with_capacity(12)
         .extend(top.iter().map(button))
         .spacing(4)
-        .align_x(Alignment::Center)
         .width(Length::Fill);
     let compact = app.sidebar_mode() == SidebarDisplayMode::CollapsedIconsOnly
-        && matches!(app.page, Page::Chats | Page::Settings | Page::Wallpaper);
-    column = if compact && !model.narrow() {
+        && matches!(app.page, Page::Chats | Page::Settings | Page::Wallpaper)
+        && !model.narrow();
+    column = if compact {
         column
-            .push(widget::divider::horizontal::light())
+            .push(
+                widget::container(widget::divider::horizontal::light())
+                    .padding([0, 8])
+                    .width(Length::Fixed(WIDTH)),
+            )
             .push(chats::compact(model))
     } else {
         column.push(widget::space::vertical())
@@ -48,11 +64,11 @@ pub fn view(model: &Model) -> Element<'_> {
                 .filter(|destination| destination.offered(app))
                 .map(button),
         )
-        .push(accounts::button(model));
+        .push(centred(accounts::button(model)));
     widget::container(column)
-        .width(Length::Fixed(WIDTH))
+        .width(Length::Fixed(if compact { COMPACT_WIDTH } else { WIDTH }))
         .height(Length::Fill)
-        .padding([8, 16, 8, 0])
+        .padding([8, 0])
         .into()
 }
 
@@ -135,7 +151,7 @@ fn button(model: &Model, destination: Destination) -> Element<'_> {
     if count > 0 {
         face = cosmic::iced::widget::stack(vec![
             face,
-            widget::container(look::badge(count, false))
+            widget::container(look::small_badge(count))
                 .width(Length::Fixed(40.0))
                 .align_x(Alignment::End)
                 .into(),

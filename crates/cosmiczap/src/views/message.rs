@@ -172,7 +172,8 @@ pub fn view<'a>(model: &'a Model, message: &'a Message, place: Place) -> Element
         }
     };
     let name = format!("message-menu:{}:{}", message.chat, message.id);
-    let hover = model.value("message-hover") == name;
+    let hover =
+        model.pointer_inside && model.pointer_in_transcript && model.value("message-hover") == name;
     let more = look::icon_button(
         "view-more-symbolic",
         model.tr("More options"),

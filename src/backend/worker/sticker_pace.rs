@@ -26,6 +26,18 @@ pub(super) struct Pace {
     queued: HashSet<String>,
     until: Option<Instant>,
     pause: Duration,
+    tally: Tally,
+}
+
+/// How the favorites taken so far ended, told in one line rather than one
+/// each: a reader may have well over a hundred.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Tally {
+    pub fetched: usize,
+    /// No longer on the servers.
+    pub gone: usize,
+    /// Nothing says where to download them from.
+    pub unknown: usize,
 }
 
 impl Pace {
@@ -64,6 +76,16 @@ impl Pace {
             FIRST
         };
         self.until = Some(now + self.pause);
+    }
+
+    pub(super) fn tally(&mut self) -> &mut Tally {
+        &mut self.tally
+    }
+
+    /// The tally, once, when nothing is queued or in flight any more.
+    pub(super) fn finished(&mut self, in_flight: usize) -> Option<Tally> {
+        (self.is_empty() && in_flight == 0 && self.tally != Tally::default())
+            .then(|| std::mem::take(&mut self.tally))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -111,6 +133,25 @@ mod tests {
         assert_eq!(pace.take(now, 2), Vec::<String>::new(), "two in flight");
         assert_eq!(pace.take(now, 1), ["c"]);
         assert!(pace.is_empty());
+    }
+
+    #[test]
+    fn the_tally_is_told_once_when_the_last_favorite_settles() {
+        let mut pace = Pace::default();
+        assert_eq!(pace.finished(0), None, "nothing happened");
+        pace.push("a".to_owned());
+        pace.tally().gone += 1;
+        assert_eq!(pace.finished(0), None, "one is queued");
+        pace.take(Instant::now(), 0);
+        assert_eq!(pace.finished(1), None, "one is in flight");
+        pace.tally().fetched += 1;
+        let told = Tally {
+            fetched: 1,
+            gone: 1,
+            unknown: 0,
+        };
+        assert_eq!(pace.finished(0), Some(told));
+        assert_eq!(pace.finished(0), None, "told already");
     }
 
     #[test]

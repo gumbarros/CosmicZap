@@ -739,9 +739,7 @@ impl Worker {
             })
             .collect();
         if candidates.is_empty() {
-            log::warn!(
-                "could not fetch a favorite sticker: no download references and no local copy"
-            );
+            self.sticker_pace.tally().unknown += 1;
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -864,6 +862,19 @@ impl Worker {
         {
             self.fetch_favorite(hash);
         }
+        self.log_favorites_settled();
+    }
+
+    fn log_favorites_settled(&mut self) {
+        if let Some(tally) = self.sticker_pace.finished(self.favorite_fetches.len()) {
+            log::info!(
+                "favorite stickers settled: {} fetched, {} no longer on WhatsApp's servers \
+                 (asking again in a week), {} without download references",
+                tally.fetched,
+                tally.gone,
+                tally.unknown
+            );
+        }
     }
 
     /// Whether this favorite's file was gone from the servers not long ago,
@@ -888,7 +899,7 @@ impl Worker {
                 let matches = std::fs::read(&path)
                     .is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash);
                 if matches {
-                    log::info!("favorite sticker fetched from the phone");
+                    self.sticker_pace.tally().fetched += 1;
                 } else {
                     log::warn!("a favorite sticker did not match its hash");
                     let _ = std::fs::remove_file(&path);
@@ -902,9 +913,7 @@ impl Worker {
             }
             // Gone from the servers: rest a week rather than ask each time.
             Err(error) if super::sticker_pace::gone(&error) => {
-                log::warn!(
-                    "a favorite sticker is no longer on WhatsApp's servers; asking again in a week"
-                );
+                self.sticker_pace.tally().gone += 1;
                 let _ = self.archive.set_meta(
                     &format!("favorite_sticker_gone:{hash}"),
                     &crate::util::now().to_string(),
@@ -916,6 +925,7 @@ impl Worker {
                 redacted(&error)
             ),
         }
+        self.log_favorites_settled();
     }
 
     /// Favorites saved on the phone before CosmicZap followed them, and the
