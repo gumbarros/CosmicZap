@@ -29,11 +29,7 @@ like the rest of your desktop: your theme, accent, font and window controls.
 
 ## Status
 
-This is a first version. It was checked with synthetic chats, the automated
-tests, and a real start up to WhatsApp's linking code; **it has not yet been
-used with a linked account**. Linux with COSMIC
-is what it is made for. The code for other desktops, macOS and Windows is kept
-from ZapFast but is not tested here.
+This is a first version. The main focus is Linux with COSMIC.
 
 ## Build and install
 
