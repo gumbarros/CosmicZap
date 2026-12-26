@@ -18,8 +18,8 @@ impl Worker {
     /// Replays the phone's stars once, so stars made before CosmicZap followed
     /// them reach the Starred list.
     pub(super) fn recover_stars(&mut self) {
-        if self.stars_recovered
-            || self.stars_recovering
+        if self.stars.recovered
+            || self.stars.recovering
             || !matches!(self.status, LinkStatus::Connected)
         {
             return;
@@ -27,7 +27,7 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.stars_recovering = true;
+        self.stars.recovering = true;
         log::info!("reading starred messages from the phone");
         let commands = self.commands.clone();
         tokio::spawn(async move {
@@ -51,14 +51,14 @@ impl Worker {
 
     /// The one-time star replay finished, or waits for the next connection.
     pub(super) fn stars_recovered(&mut self, complete: bool) {
-        self.stars_recovering = false;
+        self.stars.recovering = false;
         if !complete {
             log::warn!(
                 "starred messages from the phone not read yet; retrying on the next connection"
             );
             return;
         }
-        self.stars_recovered = true;
+        self.stars.recovered = true;
         if let Err(error) = self.archive.set_meta(STARS_RECOVERED, "complete") {
             log::warn!("could not record the star replay: {error}");
         }
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn the_snapshot_replay_brings_stars_made_before_they_were_followed() {
         let (mut worker, _events, _inbox, _wa) = worker();
-        worker.stars_recovered = false;
+        worker.stars.recovered = false;
         worker
             .archive
             .insert_message(
@@ -125,13 +125,13 @@ mod tests {
         );
 
         // An unfinished replay is asked again on the next connection.
-        worker.stars_recovering = true;
+        worker.stars.recovering = true;
         worker.stars_recovered(false);
-        assert!(!worker.stars_recovered && !worker.stars_recovering);
+        assert!(!worker.stars.recovered && !worker.stars.recovering);
         assert_eq!(worker.archive.meta(STARS_RECOVERED).unwrap(), None);
         // A finished one is never asked again.
         worker.stars_recovered(true);
-        assert!(worker.stars_recovered);
+        assert!(worker.stars.recovered);
         assert_eq!(
             worker.archive.meta(STARS_RECOVERED).unwrap().as_deref(),
             Some("complete")

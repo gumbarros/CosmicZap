@@ -15,6 +15,20 @@
 
 use super::*;
 
+/// The replay of WASA root secrets for unreadable bot replies.
+pub(super) struct WasaRecovery {
+    /// True once `regular_high` has been replayed for WASA root secrets.
+    pub(super) roots_recovered: bool,
+    /// True while that WASA root snapshot replay is running.
+    pub(super) roots_recovering: bool,
+    /// True once an undecryptable bot reply triggered a fallback snapshot
+    /// replay on this connection.
+    pub(super) bot_failure_resynced: bool,
+    /// True when an undecryptable bot reply arrived while connecting or while
+    /// another WASA replay was already in flight.
+    pub(super) bot_failure_pending: bool,
+}
+
 /// Archive marker: the phone's `regular_high` collection was replayed to
 /// recover WASA root secrets.
 pub(super) const WASA_ROOTS_RECOVERED: &str = "wasa_roots_recovered_v1";
@@ -24,12 +38,12 @@ impl Worker {
     /// WASA root secret reaches `session.db` before incoming bot replies fail,
     /// or fulfills a bot-failure replay that was deferred while connecting.
     pub(super) fn recover_wasa_roots(&mut self) {
-        if self.wasa_roots_recovering || !matches!(self.status, LinkStatus::Connected) {
+        if self.wasa.roots_recovering || !matches!(self.status, LinkStatus::Connected) {
             return;
         }
-        if !self.wasa_roots_recovered {
+        if !self.wasa.roots_recovered {
             self.spawn_wasa_roots_resync();
-        } else if self.wasa_bot_failure_pending {
+        } else if self.wasa.bot_failure_pending {
             self.recover_wasa_roots_on_bot_failure();
         }
     }
@@ -40,18 +54,18 @@ impl Worker {
     /// another replay is already running, the request stays pending until it
     /// can run.
     pub(super) fn recover_wasa_roots_on_bot_failure(&mut self) {
-        if self.wasa_bot_failure_resynced {
+        if self.wasa.bot_failure_resynced {
             return;
         }
-        if self.wasa_roots_recovering
+        if self.wasa.roots_recovering
             || !matches!(self.status, LinkStatus::Connected)
             || self.client.is_none()
         {
-            self.wasa_bot_failure_pending = true;
+            self.wasa.bot_failure_pending = true;
             return;
         }
-        self.wasa_bot_failure_pending = false;
-        self.wasa_bot_failure_resynced = true;
+        self.wasa.bot_failure_pending = false;
+        self.wasa.bot_failure_resynced = true;
         self.spawn_wasa_roots_resync();
     }
 
@@ -59,10 +73,10 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.wasa_roots_recovering = true;
+        self.wasa.roots_recovering = true;
         log::info!("recovering Muse/WASA bot keys from the phone");
         let commands = self.commands.clone();
-        let generation = self.privacy_generation;
+        let generation = self.privacy.generation;
         tokio::spawn(async move {
             use whatsapp_rust::WAPatchName;
             let complete = match client
@@ -87,20 +101,20 @@ impl Worker {
 
     /// The `regular_high` snapshot replay for WASA root secrets finished.
     pub(super) fn wasa_roots_recovered(&mut self, generation: u64, complete: bool) {
-        if generation != self.privacy_generation {
+        if generation != self.privacy.generation {
             return;
         }
-        self.wasa_roots_recovering = false;
+        self.wasa.roots_recovering = false;
         if !complete {
             log::warn!("Muse/WASA bot keys not recovered yet; retrying on the next connection");
-            if self.wasa_bot_failure_pending && !self.wasa_bot_failure_resynced {
+            if self.wasa.bot_failure_pending && !self.wasa.bot_failure_resynced {
                 self.recover_wasa_roots_on_bot_failure();
             }
             return;
         }
         log::info!("Muse/WASA bot keys synced from the phone");
-        self.wasa_roots_recovered = true;
-        self.wasa_bot_failure_pending = false;
+        self.wasa.roots_recovered = true;
+        self.wasa.bot_failure_pending = false;
         if let Err(error) = self.archive.set_meta(WASA_ROOTS_RECOVERED, "complete") {
             log::warn!("could not record the WASA root replay: {error}");
         }
@@ -160,18 +174,18 @@ mod tests {
     #[test]
     fn unfinished_replay_waits_for_next_connection_and_complete_persists() {
         let (mut worker, _events, _inbox, _wa) = worker();
-        worker.wasa_roots_recovered = false;
-        worker.wasa_roots_recovering = true;
+        worker.wasa.roots_recovered = false;
+        worker.wasa.roots_recovering = true;
 
-        worker.wasa_roots_recovered(worker.privacy_generation, false);
-        assert!(!worker.wasa_roots_recovered);
-        assert!(!worker.wasa_roots_recovering);
+        worker.wasa_roots_recovered(worker.privacy.generation, false);
+        assert!(!worker.wasa.roots_recovered);
+        assert!(!worker.wasa.roots_recovering);
         assert_eq!(worker.archive.meta(WASA_ROOTS_RECOVERED).unwrap(), None);
 
-        worker.wasa_roots_recovering = true;
-        worker.wasa_roots_recovered(worker.privacy_generation, true);
-        assert!(worker.wasa_roots_recovered);
-        assert!(!worker.wasa_roots_recovering);
+        worker.wasa.roots_recovering = true;
+        worker.wasa_roots_recovered(worker.privacy.generation, true);
+        assert!(worker.wasa.roots_recovered);
+        assert!(!worker.wasa.roots_recovering);
         assert_eq!(
             worker
                 .archive
@@ -185,13 +199,13 @@ mod tests {
     #[test]
     fn stale_generation_completion_is_ignored() {
         let (mut worker, _events, _inbox, _wa) = worker();
-        worker.wasa_roots_recovered = false;
-        worker.wasa_roots_recovering = true;
-        worker.privacy_generation = 2;
+        worker.wasa.roots_recovered = false;
+        worker.wasa.roots_recovering = true;
+        worker.privacy.generation = 2;
 
         worker.wasa_roots_recovered(1, true);
-        assert!(!worker.wasa_roots_recovered);
-        assert!(worker.wasa_roots_recovering);
+        assert!(!worker.wasa.roots_recovered);
+        assert!(worker.wasa.roots_recovering);
     }
 
     #[test]
@@ -382,28 +396,28 @@ mod tests {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.status = LinkStatus::Connecting;
         worker.recover_wasa_roots_on_bot_failure();
-        assert!(worker.wasa_bot_failure_pending);
-        assert!(!worker.wasa_bot_failure_resynced);
-        assert!(!worker.wasa_roots_recovering);
+        assert!(worker.wasa.bot_failure_pending);
+        assert!(!worker.wasa.bot_failure_resynced);
+        assert!(!worker.wasa.roots_recovering);
 
         // A failure received while a connect-time replay is running stays pending
         // and clears once a replay succeeds.
         worker.status = LinkStatus::Connected;
-        worker.wasa_roots_recovering = true;
-        worker.wasa_bot_failure_pending = false;
+        worker.wasa.roots_recovering = true;
+        worker.wasa.bot_failure_pending = false;
         worker.recover_wasa_roots_on_bot_failure();
-        assert!(worker.wasa_bot_failure_pending);
-        assert!(!worker.wasa_bot_failure_resynced);
+        assert!(worker.wasa.bot_failure_pending);
+        assert!(!worker.wasa.bot_failure_resynced);
 
-        worker.wasa_roots_recovered(worker.privacy_generation, false);
+        worker.wasa_roots_recovered(worker.privacy.generation, false);
         // Without a live client handle the pending flag stays set so the next
         // connection can fulfill it.
-        assert!(worker.wasa_bot_failure_pending);
-        assert!(!worker.wasa_roots_recovering);
+        assert!(worker.wasa.bot_failure_pending);
+        assert!(!worker.wasa.roots_recovering);
 
-        worker.wasa_roots_recovering = true;
-        worker.wasa_roots_recovered(worker.privacy_generation, true);
-        assert!(!worker.wasa_bot_failure_pending);
-        assert!(worker.wasa_roots_recovered);
+        worker.wasa.roots_recovering = true;
+        worker.wasa_roots_recovered(worker.privacy.generation, true);
+        assert!(!worker.wasa.bot_failure_pending);
+        assert!(worker.wasa.roots_recovered);
     }
 }

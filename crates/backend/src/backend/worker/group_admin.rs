@@ -421,7 +421,11 @@ impl Worker {
     }
 
     fn bump_settings(&mut self, chat: &str) {
-        *self.settings_generation.entry(chat.to_owned()).or_default() += 1;
+        *self
+            .group_info
+            .settings_generation
+            .entry(chat.to_owned())
+            .or_default() += 1;
     }
 }
 
@@ -535,7 +539,7 @@ mod tests {
     /// A worker with a group we are in, as an admin or not.
     fn group_worker(admin: bool) -> (Worker, std::sync::mpsc::Receiver<Event>) {
         let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
-        worker.me_pn = Some(ME.into());
+        worker.own.pn = Some(ME.into());
         worker.archive.ensure_chat(GROUP, "Club").unwrap();
         worker
             .archive
@@ -674,7 +678,7 @@ mod tests {
             .collect();
         assert_eq!(refused, [Some(Failure::Refused); 4], "a member may do none");
         assert!(
-            worker.group_info_queue.contains(&GROUP.to_owned()),
+            worker.group_info.queue.contains(&GROUP.to_owned()),
             "a refusal relearns our rights"
         );
 
@@ -742,7 +746,12 @@ mod tests {
     #[tokio::test]
     async fn an_accepted_permission_outlives_older_metadata() {
         let (mut worker, _events) = group_worker(true);
-        let before = worker.settings_generation.get(GROUP).copied().unwrap_or(0);
+        let before = worker
+            .group_info
+            .settings_generation
+            .get(GROUP)
+            .copied()
+            .unwrap_or(0);
         for (permission, members) in [
             (Permission::EditInfo, true),
             (Permission::SendMessages, false),
@@ -767,7 +776,8 @@ mod tests {
 
         worker.request_group_info(GROUP, true);
         let generation = worker
-            .group_info_generation
+            .group_info
+            .generation
             .get(GROUP)
             .copied()
             .unwrap_or(0);

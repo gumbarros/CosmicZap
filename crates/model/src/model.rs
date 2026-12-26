@@ -3476,6 +3476,25 @@ pub enum FormMode {
     TurnOff,
 }
 
+/// Who pinned a message, for the notice the chat shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinner {
+    /// Whether this account made the pin.
+    pub by_me: bool,
+    /// Who made it, when it was someone else.
+    pub sender: String,
+}
+
+impl Pinner {
+    /// This account, which is who pins from this window.
+    pub fn here() -> Self {
+        Self {
+            by_me: true,
+            sender: String::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod storage_tests {
     use super::StorageStats;

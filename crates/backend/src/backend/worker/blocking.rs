@@ -53,8 +53,11 @@ impl Worker {
             for id in entries {
                 if let Some(jid) = Self::jid_of(&id) {
                     let id = self.canonical_sync_chat(&jid).await;
-                    if crate::blocking::eligible(&id, self.me_pn.as_deref(), self.me_lid.as_deref())
-                    {
+                    if crate::blocking::eligible(
+                        &id,
+                        self.own.pn.as_deref(),
+                        self.own.lid.as_deref(),
+                    ) {
                         ids.insert(id);
                     }
                 }
@@ -67,7 +70,7 @@ impl Worker {
 
     pub(super) fn set_blocked(&mut self, chat: ChatId, blocked: bool) {
         let chat = self.canonical_str(&chat);
-        if !crate::blocking::eligible(&chat, self.me_pn.as_deref(), self.me_lid.as_deref()) {
+        if !crate::blocking::eligible(&chat, self.own.pn.as_deref(), self.own.lid.as_deref()) {
             return;
         }
         let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
@@ -489,7 +492,7 @@ mod tests {
         assert!(worker.blocklist.contains(PEER));
         assert!(!worker.blocklist.pending);
         assert!(events.try_iter().next().is_none());
-        worker.privacy_ready = false;
+        worker.privacy.ready = false;
         worker.publish_blocklist(None);
         worker.emit(Event::BlocklistMapped {
             from: "200000000000001@lid".into(),
@@ -498,7 +501,7 @@ mod tests {
             state: worker.blocklist.clone(),
         });
         assert!(events.try_iter().next().is_none());
-        worker.privacy_ready = true;
+        worker.privacy.ready = true;
         worker.set_blocked(PEER.into(), false);
         assert!(worker.blocklist.contains(PEER));
         assert!(

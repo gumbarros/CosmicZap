@@ -17,6 +17,7 @@ profiles. All code is in `crates/`, one folder per crate.
 | `backend` | The protocol worker, stickers, and wallpaper import | everything below |
 | `calls` | Call state, call audio, echo cancellation, and video rate control | `media`, `model`, `engine` |
 | `archive` | The encrypted archive, application folders, and custom sounds | `model`, `engine` |
+| `messages` | Reading protobufs and history chunks into application types, and media file names | `model` |
 | `model` | Application types, settings, themes, markup, and text rules | `net`, `i18n`, `engine` |
 | `media` | Audio, video, animations, and the camera | `engine` |
 | `net` | TLS, proxies, the WebSocket transport, and updates | |

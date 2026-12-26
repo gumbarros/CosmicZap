@@ -896,9 +896,15 @@ pub enum Command {
     },
     /// Internal: the server accepted a profile change.
     ProfileSaved {
+        session: u64,
         name: Option<String>,
         about: Option<String>,
         picture: bool,
+    },
+    /// Internal: a profile change failed, with the words to show for it.
+    ProfileFailed {
+        session: u64,
+        error: String,
     },
     /// Where new downloads go; `None` is the cache.
     SetDownloadFolder(Option<std::path::PathBuf>),
@@ -1124,6 +1130,7 @@ pub enum Command {
     DeleteChat(ChatId),
     /// Whether the phone deleted a chat requested through `DeleteChat`.
     ChatDeleted {
+        session: u64,
         chat: ChatId,
         deleted: bool,
         through: i64,
@@ -1133,6 +1140,7 @@ pub enum Command {
     ClearChat(ChatId),
     /// Whether the phone cleared a chat requested through `ClearChat`.
     ChatCleared {
+        session: u64,
         chat: ChatId,
         cleared: bool,
         through: i64,
@@ -1233,6 +1241,7 @@ pub enum Command {
     },
     /// Internal account about-text result.
     MeInfo {
+        session: u64,
         about: Option<String>,
     },
     /// Internal GIPHY result.

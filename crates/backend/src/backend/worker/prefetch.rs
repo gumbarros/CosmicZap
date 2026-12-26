@@ -1,5 +1,6 @@
 //! Serial background phone-history prefetch.
 
+use super::Worker;
 use crate::model::{Chat, ChatId, ChatKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -67,7 +68,7 @@ impl State {
     /// After reconnect, phone history may be available again.
     ///
     /// An in-flight request keeps `history_chat`: the worker still waits for
-    /// it in `pending_older`, and its answer or its timeout is what frees the
+    /// it in `older.pending`, and its answer or its timeout is what frees the
     /// turn and rotates the chat.
     pub fn on_connected(&mut self) {
         self.exhausted.clear();
@@ -349,6 +350,47 @@ pub(super) fn targets(chats: &[Chat], on: bool, focused: Option<&str>) -> Vec<Ch
 fn push_unique(out: &mut Vec<ChatId>, id: &str) {
     if !out.iter().any(|known| known == id) {
         out.push(id.to_owned());
+    }
+}
+
+impl Worker {
+    /// Fills the archive slowly: one phone-history request every twenty
+    /// seconds at most, and only while no other history request is out, so a
+    /// reader scrolling up does not run into the phone's rate limit. The
+    /// chats to ask come from the queue `prefetch::State` keeps in memory.
+    pub(super) fn pump_prefetch(&mut self) {
+        if !self.status.is_connected() || !self.prefetch.on {
+            return;
+        }
+        if self.prefetch.needs_chats() {
+            self.refresh_prefetch_queue();
+        }
+        let busy = !self.older.pending.is_empty() || self.poll_history.in_flight();
+        let Some(chat) = self.prefetch.next_history(Instant::now(), busy) else {
+            return;
+        };
+        if self.archive.history_start(&chat).unwrap_or(false) {
+            // The phone has said this chat has nothing older.
+            self.prefetch.exhaust(&chat);
+            return;
+        }
+        if self.fetch_older(chat.clone(), false, true) {
+            self.prefetch.start_history(chat);
+        } else {
+            self.prefetch.defer(&chat);
+        }
+    }
+
+    /// Builds the prefetch queue from the archive's chat list, without
+    /// sending that list to the interface again.
+    pub(super) fn refresh_prefetch_queue(&mut self) {
+        match self.archive.chats() {
+            Ok(mut chats) => {
+                chats.retain(|chat| chat.last.is_some() || self.canonical_str(&chat.id) == chat.id);
+                self.prefetch.set_chats(&chats);
+            }
+            Err(error) => log::warn!("could not list chats: {error}"),
+        }
     }
 }
 

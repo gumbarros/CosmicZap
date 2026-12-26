@@ -28,24 +28,7 @@ CREATE INDEX IF NOT EXISTS message_pins_by_chat ON message_pins (chat, pinned_at
 /// Active pins one chat may keep, matching WhatsApp.
 pub const MAX_ACTIVE: usize = 3;
 
-/// Who pinned a message, for the notice the chat shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pinner {
-    /// Whether this account made the pin.
-    pub by_me: bool,
-    /// Who made it, when it was someone else.
-    pub sender: String,
-}
-
-impl Pinner {
-    /// This account, which is who pins from this window.
-    pub fn here() -> Self {
-        Self {
-            by_me: true,
-            sender: String::new(),
-        }
-    }
-}
+pub use crate::model::Pinner;
 
 /// One pinned message, as the line under the chat header shows it.
 #[derive(Clone, Debug)]

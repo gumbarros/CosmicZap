@@ -20,6 +20,7 @@ cosmiczap-calls.workspace = true
 cosmiczap-engine.workspace = true
 cosmiczap-i18n.workspace = true
 cosmiczap-media.workspace = true
+cosmiczap-messages.workspace = true
 cosmiczap-model.workspace = true
 cosmiczap-net.workspace = true
 anyhow.workspace = true
