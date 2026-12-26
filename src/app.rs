@@ -12243,8 +12243,6 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
-        let wallpaper = self.account().settings.wallpaper_image.clone();
-        self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow();
@@ -12254,6 +12252,11 @@ impl App {
         self.tick_audio();
         self.tick_video();
         self.apply_frame_actions(ctx);
+        // Picker events and actions can replace the wallpaper path (and reset
+        // the decoder). Follow those changes in this frame so decoding starts
+        // without waiting for another unrelated input.
+        let wallpaper = self.account().settings.wallpaper_image.clone();
+        self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         let focused_now = !self.window_hidden
             && !self.app_lock.is_locked()
             && (self.window_focused || ctx.focused());

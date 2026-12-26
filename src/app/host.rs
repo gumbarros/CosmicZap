@@ -475,6 +475,42 @@ mod tests {
         assert!(app.actions.is_empty());
     }
 
+    #[test]
+    fn a_picked_wallpaper_decodes_without_more_user_input() {
+        let (root, mut app, events) = app();
+        let wallpaper = root.path().join("picked-wallpaper.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([12, 34, 56, 255]))
+            .save(&wallpaper)
+            .unwrap();
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let ctx = Host::new(&app.waker, move |delay| {
+            let _ = wake_tx.send(delay);
+        });
+        ctx.attach(&mut app);
+
+        events
+            .send(crate::backend::Event::WallpaperImagePicked(Ok(
+                wallpaper.clone()
+            )))
+            .unwrap();
+        app.host_frame(&ctx, input());
+
+        // The decoder's completion wake is the only reason another frame is
+        // requested. There is no keyboard, pointer, or backend input after the
+        // picker result.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.wallpaper_image.ready().is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "picked image decoder did not finish");
+            wake_rx.recv_timeout(remaining).unwrap();
+            app.host_frame(&ctx, input());
+        }
+
+        let ready = app.wallpaper_image.ready().unwrap();
+        assert_eq!(ready.pixels.dimensions(), (2, 2));
+        assert_eq!(ready.pixels.get_pixel(0, 0).0, [12, 34, 56, 255]);
+    }
+
     /// Nothing else lets a backend open its archive and connect: without this
     /// the window says it is connecting for ever.
     #[test]
