@@ -4,7 +4,7 @@
 
 <h1 align="center">CosmicZap</h1>
 
-<p align="center">A native WhatsApp client for the <a href="https://system76.com/cosmic">COSMIC</a> desktop, in Rust.</p>
+<p align="center">A native WhatsApp client built with <a href="https://github.com/pop-os/libcosmic">libcosmic</a>.</p>
 
 <img src="docs/screenshot.png" alt="CosmicZap showing a chat list and a conversation">
 
