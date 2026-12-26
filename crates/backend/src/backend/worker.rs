@@ -2544,6 +2544,7 @@ impl Worker {
                     | Event::Typing { .. }
                     | Event::Call(_)
                     | Event::PhoneOnlyCall(_)
+                    | Event::CallLog { .. }
                     | Event::CallDevices(_)
                     | Event::StarredList(_)
                     | Event::Pins { .. }
@@ -2786,6 +2787,8 @@ impl Worker {
                         self.emit(Event::ChatCleared {
                             chat: chat.to_owned(),
                             through,
+                            delete_starred: true,
+                            kept_starred: false,
                         });
                         self.emit_chat(chat);
                         // The older pictures, documents and links went with
@@ -2801,11 +2804,19 @@ impl Worker {
         }
     }
 
-    /// Empties a chat while keeping it listed.
     /// Empties a chat through `through`; false when the archive could not.
-    fn empty_chat(&mut self, chat: &str, through: i64, delete_media: bool) -> bool {
+    fn empty_chat(
+        &mut self,
+        chat: &str,
+        through: i64,
+        delete_media: bool,
+        delete_starred: bool,
+    ) -> bool {
         self.cancel_chat_export_for(chat);
-        match self.archive.remove_chat_through(chat, through, false) {
+        match self
+            .archive
+            .clear_chat_through(chat, through, delete_starred)
+        {
             Ok(removed) => {
                 self.pending_older.remove(chat);
                 self.late_older.retain(|late| late.chat != chat);
@@ -2817,6 +2828,8 @@ impl Worker {
                     self.emit(Event::ChatCleared {
                         chat: chat.to_owned(),
                         through,
+                        delete_starred,
+                        kept_starred: removed.kept_starred,
                     });
                     self.emit_chat(chat);
                     self.emit(Event::ChatSharedChanged(chat.to_owned()));
@@ -4238,6 +4251,7 @@ impl Worker {
         // chat it belongs to can finally be judged private or not, so it rings against the right
         // lock state instead of being dropped for the whole recovery.
         self.replay_call();
+        self.emit_call_log();
         // The picker may have been sent an empty Received shelf meanwhile.
         self.emit_stickers();
         self.emit_starred();
@@ -5433,7 +5447,7 @@ impl Worker {
                         .and_then(|range| range.last_message_timestamp),
                     update.timestamp.as_secs(),
                 );
-                let _ = self.empty_chat(&chat, through, update.delete_media);
+                let _ = self.empty_chat(&chat, through, update.delete_media, update.delete_starred);
             }
             E::DeleteMessageForMeUpdate(update) => {
                 self.canonical_sync_chat(&update.chat_jid).await;
@@ -7106,6 +7120,13 @@ impl Worker {
             self.remember_push_name(&sender, push_name);
         }
         let existing = self.archive.message(&chat, &message.id).ok().flatten();
+        // A repeated original must not undo a later deletion for everyone.
+        if existing
+            .as_ref()
+            .is_some_and(|existing| matches!(existing.content, Content::Revoked))
+        {
+            return false;
+        }
         let is_new = existing.is_none();
         let mut message = message;
         // A duplicate delivery or a history replay reclassifies the same
@@ -7115,6 +7136,15 @@ impl Worker {
         if let Some(existing) = &existing {
             message.content.keep_local_paths(&existing.content);
             keep_live_location_notice(&mut message.content, existing);
+            // Nor a later edit, as with a history replay.
+            if existing.edited && !message.edited {
+                let original = std::mem::replace(&mut message.content, existing.content.clone());
+                message.content.keep_attachment_details(&original);
+                message.edited = true;
+                message.quoted = existing.quoted.clone();
+                message.mentions = existing.mentions.clone();
+                message.thumbnail = existing.thumbnail.clone();
+            }
         }
         if let Err(error) = self
             .archive
@@ -10285,7 +10315,7 @@ impl Worker {
                         .clear_chat_with_options(
                             &jid,
                             whatsapp_rust::ClearChatOptions::default()
-                                .with_starred_messages(whatsapp_rust::StarredMessages::Delete)
+                                .with_starred_messages(whatsapp_rust::StarredMessages::Keep)
                                 .with_media(whatsapp_rust::MediaDeletion::Delete),
                             Some(whatsapp_rust::message_range(through, None, Vec::new())),
                         )
@@ -10304,7 +10334,7 @@ impl Worker {
                 through,
             } => {
                 if cleared {
-                    if !self.empty_chat(&chat, through, true) {
+                    if !self.empty_chat(&chat, through, true, false) {
                         // The phone has cleared it; say so rather than leave
                         // the messages here looking as if nothing happened.
                         self.emit(Event::Error(
@@ -20482,6 +20512,26 @@ mod tests {
         );
     }
 
+    /// The Calls page cannot tell a locked chat's calls apart before the
+    /// locks are known, so the list waits and follows the chats.
+    #[test]
+    fn the_call_list_waits_until_lock_state_is_confirmed() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        unconfirmed(&mut worker);
+        worker.emit_call_log();
+        assert!(events.try_recv().is_err(), "the calls wait for the locks");
+        worker.preferences_recovered(0, true, true);
+        let sent: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Chats(_) => Some("chats"),
+                Event::CallLog { .. } => Some("calls"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["chats", "calls"]);
+    }
+
     /// An album carries private thumbnails and paths, so it waits for the
     /// same authorized replay the rest of the archive content waits for.
     #[test]
@@ -26359,7 +26409,7 @@ mod receipt_tests {
         assert_eq!(changes(&events), [PEER], "a deleted document");
         worker.delete_message_here(PEER, "plain");
         assert!(changes(&events).is_empty(), "a deleted plain text");
-        assert!(worker.empty_chat(PEER, i64::MAX, false));
+        assert!(worker.empty_chat(PEER, i64::MAX, false, false));
         assert_eq!(changes(&events), [PEER], "a cleared chat");
     }
 
@@ -27209,6 +27259,144 @@ mod receipt_tests {
             status: Delivery::None,
             ..own_message(id, timestamp)
         }
+    }
+
+    /// A live message as WhatsApp hands it over, from `sender` in `chat`.
+    fn delivered(
+        chat: &str,
+        sender: &str,
+        id: &str,
+        at: i64,
+        message: wa::Message,
+    ) -> (Arc<wa::Message>, MessageInfo) {
+        let chat: Jid = chat.parse().unwrap();
+        let info = MessageInfo {
+            id: id.into(),
+            source: MessageSource {
+                is_group: chat.is_group(),
+                chat,
+                sender: sender.parse().unwrap(),
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            ..Default::default()
+        };
+        (Arc::new(message), info)
+    }
+
+    /// A deletion for everyone, or an edit to `edited`, of `target`.
+    fn change_of(target: &str, edited: Option<&str>) -> wa::Message {
+        use wa::message::protocol_message::Type;
+        let mut proto = wa::Message::default();
+        proto.protocol_message = MessageField::some({
+            let mut proto = wa::message::ProtocolMessage::default();
+            proto.r#type = Some(match edited {
+                Some(_) => Type::MESSAGE_EDIT,
+                None => Type::REVOKE,
+            });
+            proto.key = MessageField::some({
+                let mut proto = wa::MessageKey::default();
+                proto.from_me = Some(false);
+                proto.id = Some(target.into());
+                proto
+            });
+            if let Some(text) = edited {
+                proto.edited_message = MessageField::some(wa::Message::text(text));
+            }
+            proto
+        });
+        proto
+    }
+
+    #[test]
+    fn a_message_deleted_for_everyone_stays_deleted_when_it_is_delivered_again() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let now = crate::util::now();
+        for (id, first) in [
+            ("read", wa::Message::text("fixture")),
+            // One that could not be opened before its sender deleted it.
+            ("waiting", wa::Message::default()),
+        ] {
+            let (first, info) = delivered(PEER, PEER, id, now - 60, first);
+            if id == "waiting" {
+                worker.store_message(
+                    Message {
+                        content: Content::Unsupported {
+                            what: "waiting".into(),
+                        },
+                        ..incoming(id, now - 60)
+                    },
+                    None,
+                    None,
+                );
+            } else {
+                worker.ingest(&first, &info);
+            }
+            let (revoke, revoke_info) = delivered(
+                PEER,
+                PEER,
+                &format!("{id}-revoke"),
+                now - 30,
+                change_of(id, None),
+            );
+            worker.ingest(&revoke, &revoke_info);
+            assert_eq!(
+                worker.archive.message(PEER, id).unwrap().unwrap().content,
+                Content::Revoked
+            );
+            for offline in [false, true] {
+                let (again, mut info) =
+                    delivered(PEER, PEER, id, now - 60, wa::Message::text("fixture"));
+                info.is_offline = offline;
+                worker.ingest(&again, &info);
+            }
+            let (edit, edit_info) = delivered(
+                PEER,
+                PEER,
+                &format!("{id}-edit"),
+                now - 40,
+                change_of(id, Some("changed fixture")),
+            );
+            worker.ingest(&edit, &edit_info);
+            let stored = worker.archive.message(PEER, id).unwrap().unwrap();
+            assert_eq!(stored.content, Content::Revoked, "{id}");
+            assert!(!stored.edited);
+            assert_eq!(worker.archive.raw(PEER, id).unwrap(), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn an_edited_message_keeps_its_edit_when_the_original_is_delivered_again() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let now = crate::util::now();
+        let (original, info) = delivered(PEER, PEER, "m", now - 60, wa::Message::text("fixture"));
+        worker.ingest(&original, &info);
+        let (edit, edit_info) = delivered(
+            PEER,
+            PEER,
+            "e",
+            now - 30,
+            change_of("m", Some("changed fixture")),
+        );
+        worker.ingest(&edit, &edit_info);
+        worker.ingest(&original, &info);
+        let stored = worker.archive.message(PEER, "m").unwrap().unwrap();
+        assert_eq!(stored.content, Content::text("changed fixture"));
+        assert!(stored.edited);
+    }
+
+    #[test]
+    fn a_status_taken_back_stays_gone_when_it_is_delivered_again() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let now = crate::util::now();
+        let feed = "status@broadcast";
+        let (post, info) = delivered(feed, PEER, "s", now - 60, wa::Message::text("fixture"));
+        worker.ingest(&post, &info);
+        assert_eq!(worker.archive.statuses().unwrap().len(), 1);
+        let (revoke, revoke_info) = delivered(feed, PEER, "r", now - 30, change_of("s", None));
+        worker.ingest(&revoke, &revoke_info);
+        worker.ingest(&post, &info);
+        assert!(worker.archive.statuses().unwrap().is_empty());
     }
 
     #[test]
@@ -30962,7 +31150,7 @@ mod chat_removal_tests {
         let (mut worker, _events, _, _) = receipt_tests::worker();
         worker.apply_history(history(CHAT, &[100, 200]), true);
 
-        assert!(worker.empty_chat(CHAT, 200, false));
+        assert!(worker.empty_chat(CHAT, 200, false, false));
         worker.apply_history(history(CHAT, &[150]), false);
         assert!(worker.archive.chat(CHAT).expect("chat").is_some());
         assert!(stored(&worker, CHAT).is_empty());
@@ -31427,6 +31615,52 @@ mod chat_removal_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::ChatCleared { chat, .. } if chat == CHAT))
         );
+    }
+
+    #[tokio::test]
+    async fn clearing_a_chat_preserves_starred_messages_and_honors_delete_starred() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 200, 300]), true);
+        worker.archive.star(CHAT, "m200", 250).expect("star");
+
+        worker
+            .handle_command(Command::ChatCleared {
+                chat: CHAT.into(),
+                cleared: true,
+                through: 300,
+            })
+            .await;
+        assert_eq!(stored(&worker, CHAT), ["m200"]);
+        assert!(
+            worker
+                .archive
+                .starred_ids(CHAT)
+                .expect("stars")
+                .contains("m200")
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ChatCleared {
+                chat,
+                delete_starred: false,
+                kept_starred: true,
+                ..
+            } if chat == CHAT
+        )));
+
+        // A phone clear that explicitly asks to delete starred messages removes them too.
+        assert!(worker.empty_chat(CHAT, 300, false, true));
+        assert!(stored(&worker, CHAT).is_empty());
+        assert!(worker.archive.starred_ids(CHAT).expect("stars").is_empty());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ChatCleared {
+                chat,
+                delete_starred: true,
+                kept_starred: false,
+                ..
+            } if chat == CHAT
+        )));
     }
 
     /// A boundary that cannot be read is not `now`: clearing the phone through
