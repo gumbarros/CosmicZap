@@ -825,8 +825,7 @@ fn transcript<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
     }
     rows.extend(notices[placed..].iter().map(notice));
 
-    let list = cosmic::iced::widget::keyed_column(rows)
-        .width(Length::Fill)
+    let list = list::keyed(rows)
         .apply(widget::container)
         .width(Length::Fill)
         .padding([8, 18]);
@@ -1399,5 +1398,123 @@ mod tests {
         assert_eq!(at((1200.0, 60.0)), None);
         assert_eq!(at((900.0, 60.0)), Some(3500.0 - 892.0));
         assert_eq!(at((1480.0, 60.0)), Some(3500.0 - 1048.0));
+    }
+
+    /// Draws the open chat again and again over the state kept from before, as
+    /// a window does, with no window.
+    #[cfg(feature = "demo")]
+    struct Pane {
+        model: Model,
+        chat: Chat,
+        renderer: cosmic::Renderer,
+        cache: Option<cosmic::iced::runtime::user_interface::Cache>,
+        root: std::path::PathBuf,
+    }
+
+    #[cfg(feature = "demo")]
+    impl Pane {
+        fn new(name: &str) -> Self {
+            use cosmic::iced::core::renderer::Headless;
+
+            let root =
+                std::env::temp_dir().join(format!("cosmiczap-pane-{name}-{}", std::process::id()));
+            let dirs = cosmiczap_core::paths::AppDirs::under(&root);
+            dirs.ensure().unwrap();
+            let waker = cosmiczap_core::backend::Waker::default();
+            let mut app = cosmiczap_core::app::App::demo(&waker, dirs, Default::default());
+            cosmiczap_core::demo::populate(&mut app);
+            let host = cosmiczap_core::app::host::Host::new(&waker, |_| {});
+            let (wake, _) = tokio::sync::mpsc::unbounded_channel();
+            let model = Model::new(app, host, wake);
+            let chat = model.app.current_chat().unwrap().clone();
+            let renderer = cosmic::iced::futures::executor::block_on(cosmic::Renderer::new(
+                Default::default(),
+                14.0.into(),
+                Some("tiny-skia"),
+            ))
+            .unwrap();
+            let mut pane = Self {
+                model,
+                chat,
+                renderer,
+                cache: Some(Default::default()),
+                root,
+            };
+            assert!(pane.messages().len() > 3);
+            pane.conversation().complete = true;
+            pane.draw();
+            pane
+        }
+
+        fn conversation(&mut self) -> &mut Conversation {
+            self.model.app.conversations.get_mut(&self.chat.id).unwrap()
+        }
+
+        fn messages(&mut self) -> &mut Vec<Item_> {
+            &mut self.conversation().messages
+        }
+
+        fn draw(&mut self) {
+            use cosmic::iced::{Event, Point, Size, mouse};
+
+            let mut ui = cosmic::iced::runtime::UserInterface::build(
+                transcript(&self.model, &self.chat),
+                Size::new(800.0, 700.0),
+                self.cache.take().unwrap(),
+                &mut self.renderer,
+            );
+            let at = Point::new(400.0, 350.0);
+            let _ = ui.update(
+                &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+                mouse::Cursor::Available(at),
+                &mut self.renderer,
+                &mut cosmic::iced::core::clipboard::Null,
+                &mut Vec::new(),
+            );
+            self.cache = Some(ui.into_cache());
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    impl Drop for Pane {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_top_of_history_may_give_its_place_to_a_message() {
+        let mut pane = Pane::new("history");
+        let last = pane.messages().last().unwrap().clone();
+        for at in 0..WINDOW {
+            let mut message = last.clone();
+            message.id = format!("synced-{at}");
+            pane.messages().push(message);
+        }
+        pane.draw();
+        pane.messages().truncate(3);
+        pane.draw();
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn messages_may_leave_the_transcript_one_by_one() {
+        let mut pane = Pane::new("removal");
+        while !pane.messages().is_empty() {
+            let middle = pane.messages().len() / 2;
+            pane.messages().remove(middle);
+            pane.draw();
+        }
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn holding_control_over_the_transcript_keeps_it_drawn() {
+        let mut pane = Pane::new("control");
+        pane.model.modifiers = Modifiers::CTRL;
+        pane.draw();
+        pane.model.modifiers = Modifiers::empty();
+        pane.draw();
     }
 }

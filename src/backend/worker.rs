@@ -4534,7 +4534,7 @@ impl Worker {
         {
             match client.get_lid_pn_entry(jid).await {
                 Ok(Some(entry)) => self.learn_lid(&entry.lid, &entry.phone_number),
-                Ok(None) => log::info!("privacy mapping not yet available"),
+                Ok(None) => log::debug!("privacy mapping not yet available"),
                 Err(_) => log::warn!("could not resolve privacy mapping"),
             }
         }

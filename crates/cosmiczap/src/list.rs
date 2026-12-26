@@ -64,6 +64,22 @@ pub fn view<'a>(
         .into()
 }
 
+/// A column whose rows keep their state by key as others come and go.
+///
+/// iced's keyed column hands a row the state last kept at its place without
+/// checking that it belongs to the same kind of widget, and a row that became
+/// another kind, such as a message deleted while drawn, then panics. Each row
+/// sits in a plain row of its own, which does check.
+pub fn keyed<'a>(rows: Vec<(u64, Element<'a>)>) -> Element<'a> {
+    let rows = rows.into_iter().map(|(key, row)| {
+        let held = widget::row::with_children(vec![row]).width(Length::Fill);
+        (key, Element::from(held))
+    });
+    cosmic::iced::widget::keyed_column(rows)
+        .width(Length::Fill)
+        .into()
+}
+
 /// Scrolls as little as shows row `at` whole.
 pub fn reveal(model: &mut Model, name: &'static str, row: f32, at: usize) -> Task {
     let scrolled = model.scrolled.get(name).copied().unwrap_or_default();
@@ -91,7 +107,53 @@ pub fn to(model: &mut Model, name: &'static str, offset: f32) -> Task {
 
 #[cfg(test)]
 mod tests {
+    use cosmic::iced::core::widget::Tree;
+
     use super::*;
+
+    /// A row that reads its own state as soon as it is compared.
+    fn stateful<'a>() -> Element<'a> {
+        cosmic::iced::widget::keyed_column([(0_u64, widget::text("inside").into())]).into()
+    }
+
+    fn stateless<'a>() -> Element<'a> {
+        widget::row::with_children(vec![widget::text("inside").into()]).into()
+    }
+
+    fn redraw(before: Element<'_>, mut after: Element<'_>) {
+        let mut state = Tree::new(&before);
+        state.diff(after.as_widget_mut());
+    }
+
+    #[test]
+    #[should_panic(expected = "Downcast on stateless state")]
+    fn the_keyed_column_of_iced_panics_when_a_row_changes_kind() {
+        // Once this fails, iced checks for itself and `keyed` can go.
+        let raw = |row| cosmic::iced::widget::keyed_column([(1_u64, row)]).into();
+        redraw(raw(stateless()), raw(stateful()));
+    }
+
+    #[test]
+    fn a_keyed_row_may_change_kind() {
+        redraw(keyed(vec![(1, stateless())]), keyed(vec![(1, stateful())]));
+        redraw(keyed(vec![(1, stateful())]), keyed(vec![(1, stateless())]));
+    }
+
+    #[test]
+    fn keyed_rows_of_different_kinds_may_come_go_and_trade_places() {
+        redraw(
+            keyed(vec![(1, stateless()), (2, stateful()), (3, stateless())]),
+            keyed(vec![(1, stateless()), (3, stateful()), (2, stateful())]),
+        );
+        redraw(
+            keyed(vec![(1, stateless()), (2, stateless()), (3, stateful())]),
+            keyed(vec![(4, stateful()), (3, stateful())]),
+        );
+        redraw(
+            keyed(vec![(3, stateless())]),
+            keyed(vec![(1, stateful()), (2, stateless()), (3, stateful())]),
+        );
+    }
 
     #[test]
     fn only_rows_in_view_are_built() {
