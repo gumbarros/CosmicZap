@@ -28,21 +28,64 @@ jobs:
       - uses: actions/checkout@v7
       - name: Dependency sources
         run: python3 .github/scripts/check-dependency-sources.py
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - name: Build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl \
             pkg-config desktop-file-utils
+      - name: Rust toolchain
+        run: rustc --version && cargo --version
+      - name: CI compilation profile
+        run: |
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+          cat >> "${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'EOF'
+
+          [profile.dev.package."*"]
+          opt-level = 1
+          EOF
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci-dependencies-opt1
+          cache-on-failure: true
+          cache-bin: false
+      - name: Set up sccache
+        id: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.16.0
+        continue-on-error: true
+      - name: Enable sccache
+        if: steps.sccache.outcome == 'success'
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: No egui dependencies
         run: python3 .github/scripts/check-no-egui.py
       - name: Formatting
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features --timings -- -D warnings
       - name: Tests
-        run: cargo test --locked --workspace --all-features
+        run: cargo test --locked --workspace --all-features --timings
       - name: Installer
         run: bash packaging/test-install-user.sh
+      - name: Compilation cache statistics
+        if: always() && steps.sccache.outcome == 'success'
+        run: sccache --show-stats
+        continue-on-error: true
+      - name: Disk usage
+        if: always()
+        run: |
+          df -h .
+          du -sh target "${CARGO_HOME:-$HOME/.cargo}/registry" "${CARGO_HOME:-$HOME/.cargo}/git" 2>/dev/null || true
+      - name: Upload Cargo timing reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-timings
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+        continue-on-error: true
