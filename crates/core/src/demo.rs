@@ -153,17 +153,14 @@ const SAMPLES: &[Sample] = &[
     },
     Sample {
         id: "14155550199@s.whatsapp.net",
-        name: "Margaret Hamilton",
+        name: "Walter White",
         minutes_ago: 60 * 24 * 4,
         unread: 0,
         pinned: false,
         muted: false,
         archived: false,
         locked: false,
-        lines: &[
-            (false, "The landing software held up."),
-            (true, "Never doubted it."),
-        ],
+        lines: &[(false, "Say my name."), (true, "Heisenberg 🧪")],
     },
     Sample {
         id: "120363011122233344@g.us",
@@ -530,7 +527,7 @@ pub fn populate(app: &mut App) {
         chat.last_activity = now - sample.minutes_ago * 60;
         chat.unread = sample.unread;
         // Two favorites, in the phone's order rather than by recency.
-        chat.favorite = matches!(sample.name, "Ada Lovelace" | "Margaret Hamilton");
+        chat.favorite = matches!(sample.name, "Ada Lovelace" | "Walter White");
         chat.favorite_position = u32::from(sample.name == "Ada Lovelace");
         // One chat carries the empty dot, so the sample shows both marks.
         chat.marked_unread = sample.name == "Grace Hopper";
@@ -2014,7 +2011,13 @@ fn statuses_sample(app: &mut App) {
         ),
         failed,
         status("status-yael", 7, 40, video, false),
-        status("status-margaret", 5, 600, Content::text("Launch day"), true),
+        status(
+            "status-walter",
+            5,
+            600,
+            Content::text("Chemistry is the study of change"),
+            true,
+        ),
     ];
     app.statuses_loaded = true;
 }
@@ -5304,7 +5307,7 @@ fn call_entries(now: i64) -> Vec<Message> {
         ),
         call(
             SAMPLES[5].id,
-            "margaret",
+            "walter",
             true,
             3000,
             false,

@@ -112,7 +112,7 @@ const AVATARS: [(&str, &[u8]); 14] = [
     avatar!("393331234567@s.whatsapp.net", "ada.jpg"),
     avatar!("441632960123@s.whatsapp.net", "grace.jpg"),
     avatar!("4915112345678@s.whatsapp.net", "katherine.jpg"),
-    avatar!("14155550199@s.whatsapp.net", "earthrise.jpg"), // Margaret Hamilton
+    avatar!("14155550199@s.whatsapp.net", "walter.jpg"), // Walter White
     avatar!("12025550137@s.whatsapp.net", "dorothy.jpg"),
     avatar!("491701111111@s.whatsapp.net", "goat.jpg"), // Jonas
     avatar!("491702222222@s.whatsapp.net", "owl.jpg"),  // Mira

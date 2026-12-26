@@ -9,9 +9,9 @@ the sources are listed anyway. Works of US federal agencies (NASA, the Fish
 and Wildlife Service, the National Park Service, the Geological Survey) are
 in the public domain. The contacts named after Ada Lovelace, Grace Hopper,
 Katherine Johnson and Dorothy Vaughan carry their public-domain portraits;
-Margaret Hamilton's carries Earthrise instead of a picture of her, as she is
-living. The captions on the stickers are ours. NASA's insignia
-is cropped out of the launch clips.
+Walter White's carries an original drawing, not a picture from the series.
+The captions on the stickers are ours. NASA's insignia is cropped out of the
+launch clips.
 
 | Files | Source | Author | Licence | Changes |
 | --- | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ is cropped out of the launch clips.
 | `avatars/grace.jpg` | [Commodore Grace M. Hopper, USN (covered)](https://commons.wikimedia.org/wiki/File:Commodore_Grace_M._Hopper,_USN_(covered)_head_and_shoulders_crop.jpg) | James S. Davis, US Navy | Public domain | Cropped square and resized |
 | `avatars/katherine.jpg` | [Katherine Johnson at NASA, in 1966](https://commons.wikimedia.org/wiki/File:Katherine_Johnson_at_NASA,_in_1966_(cropped).png) | NASA, restored by Adam Cuerden | Public domain | Cropped square and resized |
 | `avatars/dorothy.jpg` | [Dorothy Vaughan](https://commons.wikimedia.org/wiki/File:Dorothy_Vaughan_2.jpg) | NASA | Public domain | Cropped square and resized |
-| `avatars/earthrise.jpg` | [Earthrise, Apollo 8](https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg) | NASA, Bill Anders | Public domain | Cropped square and resized |
+| `avatars/walter.jpg` | Original drawing | CosmicZap | CC0 1.0 | Rasterized |
 | `avatars/berlin.jpg` | [Berliner Fernsehturm TV Tower February 2026](https://commons.wikimedia.org/wiki/File:Berliner_Fernsehturm_TV_Tower_February_2026.jpg) | Rebeccananonof | CC0 1.0 | Cropped square and resized |
 | `avatars/crab.jpg` | [Fiddler Crab](https://www.flickr.com/photos/38451115@N04/8278458818) | pasukaru76 | CC0 1.0 | Cropped square and resized |
 | `avatars/bread.jpg` | [Sourdough bread fresh from the oven](https://www.flickr.com/photos/93936679@N05/51327616477) | Nutrition, Food Safety & Health | CC0 1.0 | Cropped square and resized |
