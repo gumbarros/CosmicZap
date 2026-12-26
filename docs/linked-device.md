@@ -10,13 +10,13 @@ CosmicZap registers with:
 
 | Field | Value |
 | --- | --- |
-| Operating system | `Linux`, `Mac OS` or `Windows` |
+| Operating system | `Linux` |
 | Platform | `CHROME`, the browser kind that matches the rest of the handshake |
 | Application name | not sent |
 | Application version | not set by CosmicZap |
 | Computer name | not sent |
 
-The tests beside `linked_device` in `src/backend/worker.rs` hold it to that.
+The tests beside `linked_device` in `crates/backend/src/backend/worker.rs` hold it to that.
 On the phone, **Linked devices** therefore shows a browser on your system
 rather than "CosmicZap".
 

@@ -1,14 +1,15 @@
 # Core architecture notes
 
-The COSMIC views live in `crates/cosmiczap/src/views/`. The core in `src/`
-handles model actions, state, and the protocol worker. Some notes below describe
-the historical ZapFast renderer and record why its UI behavior evolved.
+The COSMIC views live in `crates/cosmiczap/src/views/`. The crates below it
+handle model actions, state, and the protocol worker; the
+[development guide](development.md#project-layout) lists them. Some notes below
+describe the historical ZapFast renderer and record why its UI behavior evolved.
 
 - Native views read the model and dispatch `model::Action` values. The host
-  applies them and drains backend events. `src/ui/` provides shared interface
+  applies them and drains backend events. `crates/core/src/ui/` provides shared interface
   rules and text helpers.
-- `src/backend.rs` is the interface's handle to a tokio runtime on its own
-  thread; `src/backend/worker.rs` runs there. Each account owns one
+- `crates/backend/src/backend.rs` is the interface's handle to a tokio runtime on its own
+  thread; `crates/backend/src/backend/worker.rs` runs there. Each account owns one
   `Backend`. It owns the whatsapp-rust `Bot`, the message archive,
   downloads, and profile pictures. The two sides talk only through
   `Command` (interface to runtime) and `Event` (runtime to interface);
@@ -18,10 +19,10 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   stickers) and `cache/accounts/<id>/` (media, avatars). Never mix files,
   caches, or SQLCipher keys across accounts. `ChatId` is unique only inside
   one account. Notifications, tray clicks, and search hits always carry an
-  `AccountId`. `src/app.rs` is the process shell (theme, window, tray,
-  updates). Each `Account` in `src/account.rs` owns a `Backend`/`Worker`.
+  `AccountId`. `crates/core/src/app.rs` is the process shell (theme, window, tray,
+  updates). Each `Account` in `crates/core/src/account.rs` owns a `Backend`/`Worker`.
   Views draw the active account through `App`'s `Deref` to `Account`.
-  A navigation rail (`src/ui/rail.rs`) runs down the left of the chat list
+  A navigation rail (`crates/core/src/ui/rail.rs`) runs down the left of the chat list
   on every platform, 52 points wide and a shade darker than the list:
   Chats, Calls, Updates and Communities at the top, the one on screen lit
   (Calls, Updates, Communities and Starred are left through Chats or Escape,
@@ -29,14 +30,11 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   Locked (while there are such chats; they open in the list column),
   Settings and our own avatar at the bottom. While the list is hidden the
   chats' avatars fill it between the two (`chats::compact_list`); beside the
-  list they would only repeat it. On macOS the traffic lights reach
-  past it over the header beside it, which leaves `rail::lights_overhang`
-  free (their footprint already ends AppKit's gap after them, so headers do
-  not add their own margin again); beside the list, wherever the window's
-  buttons sit over the rail (the lights, or GNOME's drawn on the left), the
+  list they would only repeat it. Beside the list, wherever the window's
+  buttons sit over the rail (GNOME's drawn on the left), the
   rail's top 60 points take the list's colour, one title bar with the
   headers. The first plate sits as far under whatever is above it (that
-  bar, the lights' strip, the buttons' row, or the window's top) as from the
+  bar, the buttons' row, or the window's top) as from the
   rail's side (`rail::buttons_row`); a narrow window hides the rail with the list. The Calls tab keeps
   the open chat beside its history (`App::chat_view`), and a picked call row
   opens its chat there. Our avatar opens the account switcher
@@ -53,11 +51,11 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   keyring key before moving it, and moves SQLite side files before their
   database. Removing an account deletes its folders after its backend has
   stopped, then its keyring entry.
-- `src/archive.rs` is the SQLite store of chats, messages, contacts, and
+- `crates/archive/src/archive.rs` is the SQLite store of chats, messages, contacts, and
   privacy-id mappings. The phone sends recent history at link time and can
   supply older history on request, but recovery is not guaranteed. Preserve
   the local archive. It keeps each message's raw protobuf because
-  the keys to fetch an attachment live in it. `src/archive/encryption.rs` opens
+  the keys to fetch an attachment live in it. `crates/archive/src/archive/encryption.rs` opens
   the archive with SQLCipher and a random key stored in the OS keyring. Plaintext
   migration checkpoints the old WAL and verifies an encrypted staging file before
   atomic replacement. A locked or missing key stops linking; never fall back to
@@ -73,7 +71,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   `messages_incoming` index and reads only rows in `messages_mentioning`:
   reading the window's rows made a long catch-up quadratic.
   `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
-- `src/model.rs` holds the app's own types. Views never touch a protobuf;
+- `crates/model/src/model.rs` holds the app's own types. Views never touch a protobuf;
   the worker translates in `classify()` and `parse_conversation()`.
 - The picture editor (`ui/image_editor.rs`) keeps marks (`model::Mark`) apart
   from the pixels, in the source's own pixels before any turn, so they stay
@@ -134,7 +132,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   families, source references, and live-test limits.
 - Calls use whatsapp-rust's `voip` feature (`Client::voip()`): signaling,
   keys, the relay transport and the codecs are the library's, never ours.
-  `src/calls.rs` is one call's phase machine, fed only by the protocol's own
+  `crates/calls/src/calls.rs` is one call's phase machine, fed only by the protocol's own
   stanzas and media events (a relay alone is not an answered call). The one
   local phase is `Placing`: the window draws it ("Connecting…") the moment a
   call button is pressed, under a generation it takes from
@@ -143,10 +141,10 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   every way placing stops short answers with that generation failed. Ringing
   is the peer's `<preaccept>`. A call hung up or declined here leaves the
   screen at once, any other end after `CALL_FAREWELL` (1.5 s).
-  `src/call_tones.rs` synthesises the ETSI ringback (while `Ringing`) and
+  `crates/media/src/call_tones.rs` synthesises the ETSI ringback (while `Ringing`) and
   the incoming ringtone (while the call's notification may sound) on the
   default output, and only tracks them in tests and demos;
-  `src/call_audio.rs` bridges the engine's 16 kHz frames to a
+  `crates/calls/src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;
   its pickers list and open devices by the system's id (`DeviceId`).
@@ -267,11 +265,10 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   open one menu each (`ui::call::device_menu`) and move the running call
   only, never Settings. The speaker button silences the call's playback here
   (`AudioOutput::set_muted`, the peer is not told); it lives in that call's
-  `AudioOutput`, so the next call starts with sound. Video: `src/camera.rs` reads
-  cameras through linuxvideo on Linux (pure Rust, no build-time bindings) and
-  nokhwa on macOS and Windows, converts every layout to YUV 4:2:0, and the
+  `AudioOutput`, so the next call starts with sound. Video: `crates/media/src/camera.rs` reads
+  cameras through linuxvideo (pure Rust, no build-time bindings), converts every layout to YUV 4:2:0, and the
   call's capture thread encodes it with openh264 (Constrained Baseline, 720p
-  at most, 25 fps) into the library's timed `VideoSource`. `src/video_rate.rs`
+  at most, 25 fps) into the library's timed `VideoSource`. `crates/calls/src/video_rate.rs`
   adapts the bitrate (from 700 kbit/s) and the step of size and frame rate
   (480p, 540p and 720p, all at 25 fps, preferring motion to size) to the peer's RTCP loss, its REMB, dropped video,
   queue delay (the round trip from its reports' LSR/DLSR above the call's
@@ -291,7 +288,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   (`RateControl::on_fec_sent`, `MediaStats::video_fec_bytes_sent`) and the
   encoder's target leaves room for them. The
   call's heartbeat logs both directions' frame counts, keyframes and decode
-  failures, and the peer's H.264 profile (`src/call_diag.rs`);
+  failures, and the peer's H.264 profile (`crates/engine/src/call_diag.rs`);
   `ZAPFAST_CALL_VIDEO_DUMP=<folder>` writes both directions' access units as
   raw H.264 for offline analysis, never by default. The camera is thinned to every nth frame of its measured rate and
   stamped from capture time, never thinned by elapsed time; the peer's access
@@ -305,7 +302,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   and the phone's own message, filed later, retires it
   (`retire_local_call_twins`); local entries are never sent, read-receipted, reacted to or forwarded. The
   Calls page reads `archive::call_log` per account.
-- Status updates (the Updates page, `src/ui/updates.rs`; the worker's
+- Status updates (the Updates page, `crates/core/src/ui/updates.rs`; the worker's
   `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
   for their 24 hours, with each post's raw protobuf so its media can be
   downloaded again. A picture downloads on arrival; a video only once the
@@ -341,16 +338,16 @@ the historical ZapFast renderer and record why its UI behavior evolved.
 - Chat ids are canonical strings: a chat behind a privacy id (`@lid`) is
   filed under its phone number once the mapping is known. Use
   `Worker::canonical` for anything that arrives as a `Jid`.
-- Updates come from fastframe-update: `src/updates.rs` holds CosmicZap's
+- Updates come from fastframe-update: `crates/net/src/updates.rs` holds CosmicZap's
   `UpdateConfig` (legacy `fastsapp` names, the publisher key) and the
   proxy-aware client. It downloads verified GitHub releases and hands
   installation to a helper after an explicit restart action. `main` calls
   `fastframe_update::intercept` before anything else, so `--apply-update`,
   `--update-receipt` and `--update-error` keep working with older releases'
   helpers (`tests/update_flags.rs`). Portable releases carry
-  `packaging/cosmiczap-portable.txt`; the Windows installer has its own marker.
+  `packaging/cosmiczap-portable.txt`.
 - Custom themes come from fastframe-theme (`theme::Catalog`, CosmicZap's
-  `fastframe_theme::Palette` impl in `src/theme.rs`): it scans local JSON
+  `fastframe_theme::Palette` impl in `crates/model/src/theme.rs`): it scans local JSON
   palettes off the UI thread, and the app caches the last usable choice in
   settings, with the palettes shared with Spotifast embedded as defaults. On Linux filesystem notifications reload the catalog and the active
   Omarchy palette without a repaint timer; following Omarchy does not require
@@ -359,12 +356,12 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   `omarchy_previous_templates`, so untouched installed copies are upgraded. Native packages ship optional hooks and templates, preserving
   existing per-user files. `reload-themes` uses the single-instance channel
   without opening a window.
-- `src/theme.rs` owns colours, fonts, and icons; `src/ui/widgets.rs` the
+- `crates/model/src/theme.rs` owns colours, fonts, and icons; `crates/core/src/ui/widgets.rs` the
   shared controls. New icons go in `assets/icons/` as 24px Lucide-style SVGs
   and in the `fastframe_icons::icons!` table; an icon fastframe-icons already
   ships is named there as `lucide "name"` instead of copied.
-- `src/markup.rs` turns WhatsApp's text markup, links, and mentions into an
-  egui `LayoutJob`; `src/emoji.rs` hands emoji to fastframe-emoji, which
+- `crates/model/src/markup.rs` turns WhatsApp's text markup, links, and mentions into an
+  egui `LayoutJob`; `crates/model/src/emoji.rs` hands emoji to fastframe-emoji, which
   swaps every emoji for a placeholder glyph at layout time and paints the
   platform's picture over it afterwards (Apple Color Emoji, Segoe UI Emoji
   through DirectWrite, or the desktop's bitmap emoji font, with the bundled
@@ -384,7 +381,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   `widgets::line` / `widgets::rich_text` or `markup::layout`: their
   placeholders keep the emoji-only sizing and let `transcript::refine`
   put copied emoji back.
-- `src/animation.rs` plays animated stickers and GIFs: WebP/GIF frames
+- `crates/media/src/animation.rs` plays animated stickers and GIFs: WebP/GIF frames
   decode in-process, and so do MP4s (the `mp4` crate demuxes, `openh264`
   decodes the H.264 WhatsApp uses, samples converted from AVCC to Annex
   B); `ffmpeg` is only a fallback for other codecs. `openh264` compiles
@@ -394,7 +391,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   thread and are dropped when unseen. A paused animation decodes only its
   first frame, the poster, and the rest once it plays: full decodes of a
   picker's paused stickers overran the frame budget and evicted each other.
-- `src/video.rs` plays other videos inside their message, one at a time,
+- `crates/media/src/video.rs` plays other videos inside their message, one at a time,
   with the same `mp4` and `openh264` pieces: a thread decodes from the
   keyframe before the start (openh264 must not flush after each packet or
   B-frames stop it) and streams scaled frames with presentation times; the
@@ -429,7 +426,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   reporting a grabbed pointer beyond the window), and drops mid-drag
   `PointerGone`, so the selection keeps a row under it while the edge
   scroll brings more past. A copy that sweeps across
-  messages is rebuilt by `src/transcript.rs` with `[time, date] Name:`
+  messages is rebuilt by `crates/model/src/transcript.rs` with `[time, date] Name:`
   per message (the phone's sharing format): every drawn body lands in
   `App::copy_rows` each frame, and the `CopyAnnotator` egui plugin
   rewrites the queued `CopyText` in `output_hook`, the only hook that
@@ -467,7 +464,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   people picked but missing are reported by name. `group_created` files the
   chat named, with its members and our admin rights, before
   `Event::GroupCreated` opens it.
-- Group management lives in the info panel (`src/group_admin.rs`, the worker's
+- Group management lives in the info panel (`crates/model/src/group_admin.rs`, the worker's
   `backend/worker/group_admin.rs`). The metadata's permissions and admins are
   filed as `chats.group_settings` (JSON, NULL until known; `Chat::group_settings`),
   read by `settings_of`: only an explicit `all_member_add`/`all_member_link`
@@ -491,7 +488,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   group (`App::info_invite`). The library has no simple way to send an
   invite message, so people WhatsApp refuses are named and pointed to the link.
 - Mentioning everyone uses the visible body token `@all` and bit 1 of
-  `ContextInfo.non_jid_mentions` (`src/mentions.rs`). Localized words
+  `ContextInfo.non_jid_mentions` (`crates/model/src/mentions.rs`). Localized words
   (`@todos` in Portuguese, and the one-word alias of each other language)
   are composer triggers only; `encode_composer_mentions` rewrites them to
   `@all` when `Chat::can_mention_everyone` allows it: the sender can post,
@@ -530,11 +527,11 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   Vsync stays on elsewhere. Spotifast, RekordFlash and TonePush pin the same
   two revisions; move them together. Repaints are event-driven, so nothing
   spins.
-- `src/voice.rs` is the codec for voice messages: OGG/Opus in and out
+- `crates/engine/src/voice.rs` is the codec for voice messages: OGG/Opus in and out
   (the `ogg` crate for the container, `opus` with libopus bundled and
   built by cmake for the codec, so cmake is a build dependency), plus
   the 64-bar waveform WhatsApp draws and a mono/48 kHz resampler.
-  `src/audio.rs` is the sound. Every sound and recording goes through
+  `crates/media/src/audio.rs` is the sound. Every sound and recording goes through
   fastframe-audio, never rodio's or cpal's own devices: rodio only decodes
   and mixes. `audio/output.rs` keeps one shared output on a thread of its
   own (`open_output` hands out its mixer, to connect rodio players to); it
@@ -563,7 +560,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   once per incoming voice message. Own bubbles lay out right-aligned,
   where egui turns `ui.horizontal` right to left: rows like the voice
   player must use an explicit `Layout::left_to_right` at their own width.
-  `src/ui/picker.rs` is the emoji/GIF/sticker panel. GIF search uses the
+  `crates/core/src/ui/picker.rs` is the emoji/GIF/sticker panel. GIF search uses the
   key from Settings, else one baked in at build time from
   `ZAPFAST_GIPHY_KEY` (`option_env!`); the repository carries none. The
   phone's recently used stickers arrive in `HistorySync.recent_stickers`
@@ -572,7 +569,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   both ways through `FavoriteStickerUpdate` and `schemas::FAVORITE_STICKER`;
   `backend/worker/stickers.rs` and `archive/stickers.rs` retain pending local
   changes and recover favourites synced before support was added.
-- `src/paths.rs` moves a setup left by the app's earlier name
+- `crates/archive/src/paths.rs` moves a setup left by the app's earlier name
   (`fastsapp`, then `fastwhatsapp`) over once, so the linked device survives
   the rename. Migration runs after the single-instance guard and outside demos;
   keep the guard's `fastsapp:` wire identity compatible with running old copies.
@@ -588,55 +585,38 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   (`App::next_clock_deadline`).
   Settings and the roster go through `App::files` (a `fastframe_file::Writer`)
   with `save_to`, flushed in `App::shutdown` and before acknowledging suspend.
-  The tray item uses fastframe-tray (ksni on Linux, tray-icon on Windows and
-  macOS). On macOS, `src/macos.rs` hands menu events to
-  `fastframe_tray::claim_menu_event` first.
-  The process Dock icon and unread badge use fastframe-dock; a Cargo run
-  gets the embedded icon, while a packaged app keeps its bundle icon. The
+  The tray item uses fastframe-tray (ksni).
+  The unread badge uses fastframe-dock. The
   unread-chat count stays in CosmicZap and survives window replacement.
-  Clicking the macOS menu-bar icon opens its menu; **Show or hide CosmicZap**
-  toggles the window, and clicking the Dock icon shows it. On macOS closing
-  always keeps CosmicZap running, as other Mac apps do: `App::dock` (a
-  `fastframe_tray::Dock`) hears Dock clicks with or without a menu-bar item,
-  and the setting, shown there as **Show in the menu bar**, decides only the
-  item. Elsewhere closing keeps CosmicZap running only while `Tray::is_shown`: on Linux the
+  Closing keeps CosmicZap running only while `Tray::is_shown`: the
   item exists before a panel shows it (a start at login beats the panel, and
   GNOME's tray watcher) and registers once one appears. A hidden start with
   an item no panel shows yet waits `TRAY_WAIT` (30 s) for one in
-  `App::check_tray_wait`, then shows the window (#429). A
-  hidden start makes the macOS item with `Tray::create_item`, which does not
-  bring CosmicZap forward; a window's `attach` makes it otherwise.
-  `src/single_instance.rs` claims fastframe-instance's slot in the runtime
+  `App::check_tray_wait`, then shows the window (#429).
+  `crates/core/src/single_instance.rs` claims fastframe-instance's slot in the runtime
   directory (`Slot::at(runtime, "fastsapp")`, so requests and replies stay
   `fastsapp:show` and `fastsapp:ok` for older copies), and a second launch
-  asks the first to surface over a private socket (a token-checked loopback
-  port on Windows); the handler queues `ControlCommand`s and declines unknown
+  asks the first to surface over a private socket; the handler queues `ControlCommand`s and declines unknown
   verbs. The fixed port 47119 that 0.15-era copies look for stays in CosmicZap,
-  answered once the slot is claimed. `src/notify.rs` sends desktop notifications
+  answered once the slot is claimed. `crates/core/src/notify.rs` sends desktop notifications
   for `Event::Incoming` (live messages from others, not history) when the
   reader is away from that chat; a click carries the chat and the message
-  id, so the reader lands on the announced message. macOS has no title bar:
-  the content runs to the top. `src/macos.rs` keeps native application menus alive across window
-  recreation; `fastframe_titlebar::align_traffic_lights` centres the traffic
-  lights on the chat header. Linking retains
+  id, so the reader lands on the announced message. Linking retains
   `ui::titlebar_strip`; other headers reserve horizontal space for the buttons.
-  On Windows and Linux, Settings > Appearance > Custom title bar
+  Settings > Appearance > Custom title bar
   (`settings.custom_titlebar`, off by default for Intel drivers that
   mis-draw a frameless window, Spotifast #348/#554) draws fastframe-titlebar's
   caption buttons instead: `main` calls `init` and `set_enabled` before the
   first window, `native_options` sets `with_decorations(!enabled())`, and
   `SetCustomTitlebar` replaces the window through `Closed::Reopen`.
   `ui::window_chrome` draws the buttons last each frame and keeps their areas
-  on top, then `resize`. `theme::chrome_in_headers` is true for macOS and the
-  drawn bar alike (banners go under the chat header); `theme::caption_footprint`
-  is the drawn buttons' room (`traffic_light_inset` includes its left end,
-  so the rail starts under left-hand GNOME buttons; `rail::lights_overhang`
-  stays macOS-only, and headers beside the rail measure their own room),
+  on top, then `resize`. `theme::chrome_in_headers` is true for the
+  drawn bar (banners go under the chat header); `theme::caption_footprint`
+  is the drawn buttons' room (the rail starts under left-hand GNOME buttons, and headers
+  beside the rail measure their own room),
   and `ui::caption_room(ctx, rect, min_content)` gives any header reaching
   a top corner its room beside the buttons or under them
-  (`Footprint::reserve`). Every pane's top drags the window
-  (`ui::caption_drag` where macOS has no drag). Mica is unaffected: the crate
-  leaves the frame alone. Layout tests preview the room per context with
+  (`Footprint::reserve`). Every pane's top drags the window (`ui::caption_drag`). Layout tests preview the room per context with
   `theme::preview_titlebar`, never `set_enabled`, which is process-wide;
   `--demo-titlebar` makes the choice for real in the demo.
 - Group delivery uses `archive::receipts`: save the recipients when filing an
@@ -648,7 +628,7 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   that id: `edit_ids` maps it to the edited message, for edits made here or
   on another of our devices (live or from history), and moves any receipts
   that arrived first. Learning an edit's id never gives a message an audience.
-- The app lock (`src/app_lock.rs`, `ui/lock.rs`) is a local screen lock, not
+- The app lock (`crates/core/src/app_lock.rs`, `ui/lock.rs`) is a local screen lock, not
   encryption, and independent of the locked-chats code. Settings keep only a
   salted PBKDF2 verifier, checked and made on a thread. While locked,
   `ui::show` draws only the lock screen, `App::apply` drops every action
@@ -694,12 +674,11 @@ the historical ZapFast renderer and record why its UI behavior evolved.
   Count-only diagnostics can distinguish malformed snapshots from storage failures.
 - Scrolling comes from fastframe-scroll: `App::scrolling.apply` runs first
   in each unlocked frame and sets the wheel step (Chrome's: 120 points a
-  notch on Linux, 100 on Windows, 40 a line on macOS), and on Linux glides
+  notch), and glides
   touchpad gestures after the lift and holds them to their axis (Shift turns
   them sideways). The egui fork scrolls a Wayland touchpad as far as GTK 4
   (emilk/egui#8985), so fastframe-scroll no longer scales it. egui's own
-  kinetic scrolling and rubber-banding apply only to drags and to macOS
-  trackpads, which report their source; Linux wheels and glides stop at the
+  kinetic scrolling and rubber-banding apply only to drags; wheels and glides stop at the
   edge. `App::route_scroll` then keeps a
   gesture, glide included, with the pane it began over (`ScrollRoute`, #274),
   asking `Scrolling::gliding`; the image preview pans with a touchpad and

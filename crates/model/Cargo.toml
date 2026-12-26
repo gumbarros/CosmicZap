@@ -1,0 +1,45 @@
+[package]
+name = "cosmiczap-model"
+description = "CosmicZap data: application types, settings, themes and text rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# What the tests of the crates above need: fixtures, a fixed clock, no sound.
+test-support = ["cosmiczap-i18n/test-support"]
+
+[dependencies]
+cosmiczap-engine.workspace = true
+cosmiczap-i18n.workspace = true
+cosmiczap-net.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+phonenumber.workspace = true
+log.workspace = true
+directories.workspace = true
+skrifa.workspace = true
+image.workspace = true
+whatsapp-rust.workspace = true
+reqwest.workspace = true
+jiff.workspace = true
+unicode-segmentation.workspace = true
+icu_properties.workspace = true
+icu_normalizer.workspace = true
+open.workspace = true
+emojis.workspace = true
+gethostname.workspace = true
+resvg.workspace = true
+fastframe-desktop.workspace = true
+fastframe-file.workspace = true
+notify.workspace = true
+zbus.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+cosmiczap-i18n = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

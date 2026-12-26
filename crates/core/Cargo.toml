@@ -1,0 +1,61 @@
+[package]
+name = "cosmiczap-core"
+description = "CosmicZap application state, and the one crate the interface uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Sample data for the demo and its tests. Not used in release builds.
+demo = ["cosmiczap-backend/demo", "cosmiczap-calls/demo", "cosmiczap-media/demo"]
+
+[dependencies]
+cosmiczap-archive.workspace = true
+cosmiczap-backend.workspace = true
+cosmiczap-calls.workspace = true
+cosmiczap-engine.workspace = true
+cosmiczap-i18n.workspace = true
+cosmiczap-media.workspace = true
+cosmiczap-model.workspace = true
+cosmiczap-net.workspace = true
+anyhow.workspace = true
+ring.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
+phonenumber.workspace = true
+log.workspace = true
+skrifa.workspace = true
+image.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+jiff.workspace = true
+unicode-segmentation.workspace = true
+open.workspace = true
+arboard.workspace = true
+mime_guess2.workspace = true
+emojis.workspace = true
+rodio.workspace = true
+webp-animation.workspace = true
+fastframe-log.workspace = true
+fastframe-tray.workspace = true
+fastframe-instance.workspace = true
+fastframe-desktop.workspace = true
+fastframe-dock.workspace = true
+fastframe-autostart.workspace = true
+fastframe-notifications.workspace = true
+fastframe-power.workspace = true
+fastframe-file.workspace = true
+zbus.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+cosmiczap-archive = { workspace = true, features = ["test-support"] }
+cosmiczap-backend = { workspace = true, features = ["demo", "test-support"] }
+cosmiczap-calls = { workspace = true, features = ["demo", "test-support"] }
+cosmiczap-i18n = { workspace = true, features = ["test-support"] }
+cosmiczap-media = { workspace = true, features = ["demo", "test-support"] }
+cosmiczap-model = { workspace = true, features = ["test-support"] }
+whatsapp-rust.workspace = true

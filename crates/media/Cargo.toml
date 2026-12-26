@@ -1,0 +1,33 @@
+[package]
+name = "cosmiczap-media"
+description = "CosmicZap media: audio, video, animations and the camera"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Sample data for the demo and its tests. Not used in release builds.
+demo = []
+# What the tests of the crates above need: fixtures, a fixed clock, no sound.
+test-support = []
+
+[dependencies]
+cosmiczap-engine.workspace = true
+zip.workspace = true
+rasterlottie.workspace = true
+log.workspace = true
+image.workspace = true
+openh264.workspace = true
+mp4.workspace = true
+rodio.workspace = true
+rtrb.workspace = true
+symphonia.workspace = true
+webp-animation.workspace = true
+fastframe-audio.workspace = true
+linuxvideo.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "cosmiczap-i18n"
+description = "CosmicZap translations: compiled catalogs, locale detection and bidirectional text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# What the tests of the crates above need: fixtures, a fixed clock, no sound.
+test-support = []
+
+[dependencies]
+serde.workspace = true
+icu_properties.workspace = true
+fastframe-i18n.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[build-dependencies]
+# Compiles the PO catalogs to Rust, leaving out unfinished entries. Ordinary
+# builds do not need gettext tools.
+fastframe-i18n = { workspace = true, features = ["build"] }

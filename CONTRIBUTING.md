@@ -22,5 +22,5 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-[AGENTS.md](AGENTS.md) describes the layout. Contributions are licensed under
+[The development guide](docs/development.md) describes the layout. Contributions are licensed under
 the project's MIT License.

@@ -1,0 +1,62 @@
+[package]
+name = "cosmiczap-backend"
+description = "CosmicZap backend: the WhatsApp protocol worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Sample data for the demo and its tests. Not used in release builds.
+demo = ["cosmiczap-calls/demo", "cosmiczap-media/demo"]
+# What the tests of the crates above need: fixtures, a fixed clock, no sound.
+test-support = ["cosmiczap-archive/test-support", "cosmiczap-calls/test-support", "cosmiczap-i18n/test-support", "cosmiczap-media/test-support", "cosmiczap-model/test-support", "cosmiczap-net/test-support"]
+
+[dependencies]
+cosmiczap-archive.workspace = true
+cosmiczap-calls.workspace = true
+cosmiczap-engine.workspace = true
+cosmiczap-i18n.workspace = true
+cosmiczap-media.workspace = true
+cosmiczap-model.workspace = true
+cosmiczap-net.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+aes.workspace = true
+cbc.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+zip.workspace = true
+tempfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+directories.workspace = true
+image.workspace = true
+whatsapp-rust.workspace = true
+tokio.workspace = true
+async-channel.workspace = true
+base64.workspace = true
+rusqlite.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+ureq.workspace = true
+jiff.workspace = true
+rfd.workspace = true
+mime_guess2.workspace = true
+resvg.workspace = true
+webp-animation.workspace = true
+libwebp-sys2.workspace = true
+fastframe-log.workspace = true
+fastframe-file.workspace = true
+
+[dev-dependencies]
+cosmiczap-archive = { workspace = true, features = ["test-support"] }
+cosmiczap-calls = { workspace = true, features = ["demo", "test-support"] }
+cosmiczap-i18n = { workspace = true, features = ["test-support"] }
+cosmiczap-media = { workspace = true, features = ["demo", "test-support"] }
+cosmiczap-model = { workspace = true, features = ["test-support"] }
+cosmiczap-net = { workspace = true, features = ["test-support"] }
+png.workspace = true

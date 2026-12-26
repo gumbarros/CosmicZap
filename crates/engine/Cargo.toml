@@ -1,20 +1,20 @@
 [package]
 name = "cosmiczap-engine"
-version = "0.1.2"
-edition = "2024"
-rust-version = "1.98"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]
-log = "0.4"
+log.workspace = true
 ogg = "0.9"
 opus = "0.4"
 serde = { version = "1", features = ["derive"] }
 
-sha2 = "0.11"
+sha2.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
