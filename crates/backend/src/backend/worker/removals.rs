@@ -682,6 +682,7 @@ impl Worker {
             ));
             return;
         };
+        let session = self.account_session;
         let commands = self.commands.clone();
         tokio::spawn(async move {
             let deleted = client
@@ -694,6 +695,7 @@ impl Worker {
                 .await
                 .is_ok();
             let _ = commands.send(Command::ChatDeleted {
+                session,
                 chat,
                 deleted,
                 through,
@@ -745,6 +747,7 @@ impl Worker {
             ));
             return;
         };
+        let session = self.account_session;
         let commands = self.commands.clone();
         tokio::spawn(async move {
             let cleared = client
@@ -759,6 +762,7 @@ impl Worker {
                 .await
                 .is_ok();
             let _ = commands.send(Command::ChatCleared {
+                session,
                 chat,
                 cleared,
                 through,

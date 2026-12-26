@@ -150,6 +150,7 @@ impl Worker {
                 if let Some(client) = self.client.clone() {
                     let me = self.own.pn.clone().and_then(|pn| Self::jid_of(&pn));
                     let commands = self.commands.clone();
+                    let session = self.account_session;
                     self.presence.generation = self.presence.generation.wrapping_add(1);
                     self.presence.sent = None;
                     self.presence.in_flight = false;
@@ -215,7 +216,7 @@ impl Worker {
                                         .get(&me)
                                         .and_then(|info| info.status.clone())
                                         .filter(|about| !about.is_empty());
-                                    let _ = commands.send(Command::MeInfo { about });
+                                    let _ = commands.send(Command::MeInfo { session, about });
                                 }
                                 Err(error) => log::debug!("own info not fetched: {error}"),
                             }

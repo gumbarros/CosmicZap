@@ -419,8 +419,6 @@ impl Worker {
         };
         let session = self.account_session;
         let commands = self.commands.clone();
-        let events = self.events.clone();
-        let waker = self.waker.clone();
         let locale = self.locale;
 
         tokio::spawn(async move {
@@ -435,10 +433,14 @@ impl Worker {
                         saved_name = Some(name);
                     }
                     Err(error) => {
-                        let _ = events.send(Event::Error(
-                            crate::i18n::gettext(locale, "Could not change your name: {error}")
-                                .replace("{error}", &error.to_string()),
-                        ));
+                        let _ = commands.send(Command::ProfileFailed {
+                            session,
+                            error: crate::i18n::gettext(
+                                locale,
+                                "Could not change your name: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        });
                     }
                 }
             }
@@ -447,10 +449,14 @@ impl Worker {
                 match profile.set_status_text(&about).await {
                     Ok(()) => saved_about = Some(about),
                     Err(error) => {
-                        let _ = events.send(Event::Error(
-                            crate::i18n::gettext(locale, "Could not change your About: {error}")
-                                .replace("{error}", &error.to_string()),
-                        ));
+                        let _ = commands.send(Command::ProfileFailed {
+                            session,
+                            error: crate::i18n::gettext(
+                                locale,
+                                "Could not change your About: {error}",
+                            )
+                            .replace("{error}", &error.to_string()),
+                        });
                     }
                 }
             }
@@ -462,7 +468,6 @@ impl Worker {
                     picture: false,
                 });
             }
-            waker.wake();
         });
     }
 

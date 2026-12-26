@@ -906,6 +906,7 @@ async fn a_chat_is_deleted_here_only_after_the_phone_deleted_it() {
 
     worker
         .handle_command(Command::ChatDeleted {
+            session: worker.account_session,
             chat: CHAT.into(),
             deleted: false,
             through: 200,
@@ -920,6 +921,7 @@ async fn a_chat_is_deleted_here_only_after_the_phone_deleted_it() {
 
     worker
         .handle_command(Command::ChatDeleted {
+            session: worker.account_session,
             chat: CHAT.into(),
             deleted: true,
             through: 200,
@@ -974,6 +976,7 @@ async fn a_chat_is_cleared_here_only_after_the_phone_cleared_it() {
 
     worker
         .handle_command(Command::ChatCleared {
+            session: worker.account_session,
             chat: CHAT.into(),
             cleared: false,
             through: 200,
@@ -988,6 +991,7 @@ async fn a_chat_is_cleared_here_only_after_the_phone_cleared_it() {
 
     worker
         .handle_command(Command::ChatCleared {
+            session: worker.account_session,
             chat: CHAT.into(),
             cleared: true,
             through: 200,
@@ -1011,6 +1015,7 @@ async fn clearing_a_chat_preserves_starred_messages_and_honors_delete_starred() 
 
     worker
         .handle_command(Command::ChatCleared {
+            session: worker.account_session,
             chat: CHAT.into(),
             cleared: true,
             through: 300,
@@ -1255,4 +1260,37 @@ async fn set_pin_computes_and_persists_expiry_for_each_duration() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn a_chat_removal_from_an_old_session_is_ignored() {
+    let (mut worker, events, _, _) = receipt_tests::worker();
+    let old = worker.account_session;
+    worker.account_session = old.wrapping_add(1);
+    // The new account has the same chat.
+    worker.apply_history(history(CHAT, &[100, 200]), true);
+    events.try_iter().for_each(drop);
+
+    for done in [true, false] {
+        worker
+            .handle_command(Command::ChatDeleted {
+                session: old,
+                chat: CHAT.into(),
+                deleted: done,
+                through: 200,
+            })
+            .await;
+        worker
+            .handle_command(Command::ChatCleared {
+                session: old,
+                chat: CHAT.into(),
+                cleared: done,
+                through: 200,
+            })
+            .await;
+    }
+
+    assert!(worker.archive.chat(CHAT).expect("chat").is_some());
+    assert_eq!(stored(&worker, CHAT), ["m100", "m200"]);
+    assert_eq!(events.try_iter().count(), 0);
 }

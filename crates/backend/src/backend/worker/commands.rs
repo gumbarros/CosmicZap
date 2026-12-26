@@ -531,6 +531,11 @@ impl Worker {
                     self.profile_saved(name, about, picture);
                 }
             }
+            Command::ProfileFailed { session, error } => {
+                if session == self.account_session {
+                    self.emit(Event::Error(error));
+                }
+            }
             Command::PickNotificationSound { mention, root } => {
                 self.pick_notification_sound(mention, root)
             }
@@ -733,7 +738,11 @@ impl Worker {
                 self.emit_stickers();
             }
             Command::StickerFetched { hash, result } => self.sticker_fetched(hash, result),
-            Command::MeInfo { about } => self.me_info(about),
+            Command::MeInfo { session, about } => {
+                if session == self.account_session {
+                    self.me_info(about);
+                }
+            }
             Command::React {
                 chat,
                 message,
@@ -754,16 +763,26 @@ impl Worker {
             } => self.archived(chat, archived, at, request, result),
             Command::DeleteChat(chat) => self.delete_chat(chat),
             Command::ChatDeleted {
+                session,
                 chat,
                 deleted,
                 through,
-            } => self.chat_deleted(chat, deleted, through),
+            } => {
+                if session == self.account_session {
+                    self.chat_deleted(chat, deleted, through);
+                }
+            }
             Command::ClearChat(chat) => self.clear_chat(chat),
             Command::ChatCleared {
+                session,
                 chat,
                 cleared,
                 through,
-            } => self.chat_cleared(chat, cleared, through),
+            } => {
+                if session == self.account_session {
+                    self.chat_cleared(chat, cleared, through);
+                }
+            }
             Command::SetPinned(chat, pinned) => self.set_chat_pinned(chat, pinned),
             Command::SetMessagePinned {
                 chat,

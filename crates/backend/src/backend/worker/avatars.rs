@@ -50,8 +50,6 @@ impl Worker {
         };
         let session = self.account_session;
         let commands = self.commands.clone();
-        let events = self.events.clone();
-        let waker = self.waker.clone();
         let locale = self.locale;
         tokio::spawn(async move {
             match client.profile().set_profile_picture(bytes).await {
@@ -64,16 +62,16 @@ impl Worker {
                     });
                 }
                 Err(error) => {
-                    let _ = events.send(Event::Error(
-                        crate::i18n::gettext(
+                    let _ = commands.send(Command::ProfileFailed {
+                        session,
+                        error: crate::i18n::gettext(
                             locale,
                             "Could not change your profile picture: {error}",
                         )
                         .replace("{error}", &error.to_string()),
-                    ));
+                    });
                 }
             }
-            waker.wake();
         });
     }
 }

@@ -394,3 +394,56 @@ fn hosted_devices_file_under_their_account() {
     assert_eq!(worker.canonical(&hosted_lid), pn);
     assert_eq!(worker.canonical_str("100000000001@hosted.lid"), pn);
 }
+
+#[tokio::test]
+async fn an_about_text_from_an_old_session_is_ignored() {
+    let (mut worker, events, _, _) = receipt_tests::worker();
+    let old = worker.account_session;
+    worker.account_session = old.wrapping_add(1);
+    worker.own.about = Some("New about".into());
+    worker.archive.set_meta("me_about", "New about").unwrap();
+
+    worker
+        .handle_command(Command::MeInfo {
+            session: old,
+            about: Some("Old about".into()),
+        })
+        .await;
+
+    assert_eq!(worker.own.about.as_deref(), Some("New about"));
+    assert_eq!(
+        worker.archive.meta("me_about").unwrap().as_deref(),
+        Some("New about")
+    );
+    assert_eq!(events.try_iter().count(), 0);
+
+    let session = worker.account_session;
+    worker
+        .handle_command(Command::MeInfo {
+            session,
+            about: None,
+        })
+        .await;
+    assert_eq!(worker.own.about, None);
+}
+
+#[tokio::test]
+async fn a_failed_profile_change_shows_only_in_its_own_session() {
+    let (mut worker, events, _, _) = receipt_tests::worker();
+    let old = worker.account_session;
+    worker.account_session = old.wrapping_add(1);
+
+    for (session, shown) in [(old, 0), (worker.account_session, 1)] {
+        worker
+            .handle_command(Command::ProfileFailed {
+                session,
+                error: "Could not change your name".into(),
+            })
+            .await;
+        let errors = events
+            .try_iter()
+            .filter(|event| matches!(event, Event::Error(_)))
+            .count();
+        assert_eq!(errors, shown);
+    }
+}
