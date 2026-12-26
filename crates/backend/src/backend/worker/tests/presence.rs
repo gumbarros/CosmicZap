@@ -51,14 +51,14 @@ async fn a_presence_request_that_could_not_be_sent_waits_for_the_connection() {
     // The chat reopened at startup loads before the connection is up.
     worker.status = LinkStatus::Connecting;
     worker.load_chat(CHAT.into(), None);
-    assert!(worker.presence_waiting.contains(CHAT));
-    assert!(!worker.presence_subscribed.contains(CHAT));
+    assert!(worker.presence.waiting.contains(CHAT));
+    assert!(!worker.presence.subscribed.contains(CHAT));
 
     // Connected to the worker but not on the wire: the request fails.
     worker.status = LinkStatus::Connected;
     worker.load_chat(CHAT.into(), None);
-    assert!(worker.presence_subscribed.contains(CHAT));
-    worker.presence_waiting.clear();
+    assert!(worker.presence.subscribed.contains(CHAT));
+    worker.presence.waiting.clear();
     let event = tokio::time::timeout(Duration::from_secs(1), wa_events.recv())
         .await
         .unwrap()
@@ -68,8 +68,8 @@ async fn a_presence_request_that_could_not_be_sent_waits_for_the_connection() {
         RuntimeEvent::PresenceNotSubscribed { chat } if chat == CHAT
     ));
     worker.runtime_event(event).await;
-    assert!(worker.presence_waiting.contains(CHAT));
-    assert!(!worker.presence_subscribed.contains(CHAT));
+    assert!(worker.presence.waiting.contains(CHAT));
+    assert!(!worker.presence.subscribed.contains(CHAT));
 }
 
 #[tokio::test]
@@ -93,11 +93,11 @@ async fn failed_presence_send_retries_when_the_window_state_repeats() {
         ))
         .await;
     worker.client = Some(client);
-    worker.online_wanted = true;
-    worker.online_sent = Some(true);
+    worker.presence.wanted = true;
+    worker.presence.sent = Some(true);
     worker.push_name_synced();
     assert!(
-        worker.presence_in_flight,
+        worker.presence.in_flight,
         "push-name sync reannounces even an already confirmed state"
     );
 
@@ -115,16 +115,16 @@ async fn failed_presence_send_retries_when_the_window_state_repeats() {
     assert!(online);
     assert!(!succeeded, "an unconnected client cannot send presence");
     worker.presence_sent(generation, online, succeeded);
-    assert_eq!(worker.online_sent, None, "failed sends are not recorded");
+    assert_eq!(worker.presence.sent, None, "failed sends are not recorded");
 
     worker.set_online(true);
     assert!(
-        worker.presence_in_flight,
+        worker.presence.in_flight,
         "repeating the wanted state retries an unsuccessful announcement"
     );
 
     worker.push_name_synced();
-    assert!(worker.presence_refresh_pending);
+    assert!(worker.presence.refresh_pending);
     let RuntimeEvent::PresenceSent {
         generation,
         online,
@@ -138,10 +138,10 @@ async fn failed_presence_send_retries_when_the_window_state_repeats() {
     };
     worker.presence_sent(generation, online, succeeded);
     assert!(
-        worker.presence_in_flight,
+        worker.presence.in_flight,
         "push-name sync reannounces after an overlapping presence request"
     );
-    assert!(!worker.presence_refresh_pending);
+    assert!(!worker.presence.refresh_pending);
 }
 
 #[test]
@@ -150,13 +150,13 @@ fn leaving_the_window_waits_before_going_unavailable() {
     worker.set_online(true);
     worker.set_online(false);
     assert!(!worker.unavailable_due());
-    worker.online_changed = Instant::now() - PRESENCE_LINGER;
+    worker.presence.changed = Instant::now() - PRESENCE_LINGER;
     worker.set_online(false);
     assert!(
         worker.unavailable_due(),
         "repeating the same state does not restart the wait"
     );
-    worker.online_sent = Some(false);
+    worker.presence.sent = Some(false);
     assert!(!worker.unavailable_due(), "announced once per connection");
     worker.set_online(true);
     assert!(!worker.unavailable_due());

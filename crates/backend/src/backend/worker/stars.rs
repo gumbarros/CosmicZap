@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Star requests in flight, and the replay of the phone's stars.
+pub(super) struct StarSync {
+    /// Latest star or unstar attempt per message. A finished request whose
+    /// generation is older than this is dropped.
+    pub(super) generation: HashMap<(String, String), u64>,
+    /// The account the star requests in flight belong to. A task that keeps
+    /// the client of the account that left can finish after the next one has
+    /// linked, and the per-message generations start over there, so the
+    /// session has to be checked as well.
+    pub(super) session: u64,
+    /// The phone's stars from before CosmicZap followed them were replayed.
+    pub(super) recovered: bool,
+    /// That replay is running.
+    pub(super) recovering: bool,
+}
+
 impl Worker {
     /// Files WhatsApp's answer to a star set or removed here.
     pub(super) fn star_answered(
@@ -13,9 +29,10 @@ impl Worker {
         session: u64,
         result: Result<(), String>,
     ) {
-        if self.star_session != session
+        if self.stars.session != session
             || self
-                .star_generation
+                .stars
+                .generation
                 .get(&(chat.clone(), message.clone()))
                 .copied()
                 != Some(generation)
@@ -49,7 +66,8 @@ impl Worker {
     /// Stars or unstars one message for every linked device.
     pub(super) fn next_star_generation(&mut self, chat: &str, id: &str) -> u64 {
         let slot = self
-            .star_generation
+            .stars
+            .generation
             .entry((chat.to_owned(), id.to_owned()))
             .or_insert(0);
         *slot = slot.wrapping_add(1);
@@ -58,7 +76,7 @@ impl Worker {
 
     pub(super) fn set_star(&mut self, chat: ChatId, id: String, starred: bool) {
         let generation = self.next_star_generation(&chat, &id);
-        let session = self.star_session;
+        let session = self.stars.session;
         let commands = self.commands.clone();
         let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
             // The batch counts every attempt, so a refusal it never heard

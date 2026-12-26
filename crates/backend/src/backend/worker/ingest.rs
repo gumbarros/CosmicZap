@@ -121,7 +121,7 @@ impl Worker {
                     let old = self.archive.message(&chat, &target).ok().flatten();
                     // A late answer to an edit or a delete for everyone sent
                     // from here must not replace what the phone did since.
-                    self.edits.remove(&(chat.clone(), target.clone()));
+                    self.edits.latest.remove(&(chat.clone(), target.clone()));
                     if self.revoke_here(&chat, &target) {
                         self.emit_message(&chat, &target);
                         self.emit_chat(&chat);
@@ -132,7 +132,7 @@ impl Worker {
                     if from_me {
                         self.record_edit_id(&chat, &info.id, &target);
                     }
-                    self.edits.remove(&(chat.clone(), target.clone()));
+                    self.edits.latest.remove(&(chat.clone(), target.clone()));
                     if let Some(edited) = protocol.edited_message.as_option()
                         && let Some(mut content) = classify(edited)
                     {
@@ -478,17 +478,18 @@ impl Worker {
     /// A stored setting that could not be read is read again here, and
     /// keeps chats archived while it stays unreadable.
     pub(super) fn keeps_chats_archived(&mut self) -> bool {
-        if self.phone_unarchive_unread {
+        if self.unarchive.phone_unread {
             match self.archive.unarchive_chats() {
                 Ok(setting) => {
-                    self.phone_unarchive_chats = setting;
-                    self.phone_unarchive_unread = false;
+                    self.unarchive.phone = setting;
+                    self.unarchive.phone_unread = false;
                 }
                 Err(_) => return true,
             }
         }
-        self.phone_unarchive_chats
-            .map_or(self.keep_chats_archived, |unarchive| !unarchive)
+        self.unarchive
+            .phone
+            .map_or(self.unarchive.keep_archived, |unarchive| !unarchive)
     }
 
     /// Stores `message`; `poll_baseline` records a live poll creation's

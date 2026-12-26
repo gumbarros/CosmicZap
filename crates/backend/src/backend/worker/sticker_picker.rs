@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// Downloads behind the sticker picker's shelves.
+#[derive(Default)]
+pub(super) struct StickerPicker {
+    /// Active recent-sticker downloads by hash.
+    pub(super) fetches: HashSet<String>,
+    /// Active chat-sticker downloads by chat and message id.
+    pub(super) downloads: HashSet<(ChatId, String)>,
+    /// Content hashes of the stickers last listed in Recent, by file.
+    pub(super) recent_hashes: HashMap<PathBuf, String>,
+    /// Sticker emojis by file, with the size and time they were read at.
+    pub(super) emoji_cache: HashMap<PathBuf, EmojiStamp>,
+    /// Favorites waiting for their turn, and the pause the server asked for.
+    pub(super) pace: sticker_pace::Pace,
+    /// Recent stickers whose download failed this session, not asked again.
+    pub(super) failed: HashSet<String>,
+    /// Chat stickers whose picker download failed this session, not asked
+    /// again.
+    pub(super) downloads_failed: HashSet<(ChatId, String)>,
+    /// The server paused picker downloads with some left to fetch; the tick
+    /// fetches them once the pause is over.
+    pub(super) resume: bool,
+    /// Chat stickers clicked while a picker download of theirs was in
+    /// flight, downloaded again, re-upload and all, if that one fails.
+    pub(super) clicked: HashSet<(ChatId, String)>,
+    /// Those clicked stickers downloading again; one that arrives refreshes
+    /// the picker's shelves, as a picker download would.
+    pub(super) retried: HashSet<(ChatId, String)>,
+    /// Picker stickers that arrived since the shelves were last sent.
+    pub(super) arrivals: usize,
+}
+
+/// Favorite stickers on their way to and from the phone.
+pub(super) struct FavoriteStickers {
+    /// Favorite stickers being fetched from the phone's list, by hash.
+    pub(super) fetches: HashSet<String>,
+    /// Whether favorite changes are on their way to the phone.
+    pub(super) pushing: bool,
+    /// More favorite changes arrived while a push was running.
+    pub(super) again: bool,
+    /// The phone's favorites from before CosmicZap followed them were replayed.
+    pub(super) recovered: bool,
+    /// That replay is running.
+    pub(super) recovering: bool,
+}
+
 impl Worker {
     /// Imports the sticker pack a Signal link names.
     pub(super) fn import_sticker_url(&mut self, url: String) {
@@ -64,10 +109,10 @@ impl Worker {
     /// reshuffle the open picker under the reader (#165).
     pub(super) fn picker_sticker_settled(&mut self, arrived: bool) {
         if arrived {
-            self.sticker_arrivals += 1;
+            self.picker.arrivals += 1;
         }
-        if self.picker_downloads() == 0 || self.sticker_arrivals >= SHELF_REFRESH_EVERY {
-            self.sticker_arrivals = 0;
+        if self.picker_downloads() == 0 || self.picker.arrivals >= SHELF_REFRESH_EVERY {
+            self.picker.arrivals = 0;
             self.emit_stickers();
         }
     }
@@ -75,13 +120,13 @@ impl Worker {
     /// Picker downloads in flight, recent and chat stickers together, which
     /// share one limit.
     pub(super) fn picker_downloads(&self) -> usize {
-        self.sticker_fetches.len() + self.sticker_downloads.len()
+        self.picker.fetches.len() + self.picker.downloads.len()
     }
 
     /// Fetches the stickers a rate limit left behind, once its pause is over.
     pub(super) fn resume_sticker_fetches(&mut self) {
-        if self.sticker_resume && self.sticker_pace.open(Instant::now()) {
-            self.sticker_resume = false;
+        if self.picker.resume && self.picker.pace.open(Instant::now()) {
+            self.picker.resume = false;
             self.fetch_missing_stickers();
         }
     }
@@ -93,7 +138,7 @@ impl Worker {
         };
         // A few at a time, and none while the server asked to wait: each
         // arrival starts the next (#298).
-        if !self.sticker_pace.open(Instant::now()) {
+        if !self.picker.pace.open(Instant::now()) {
             return;
         }
         let phone = match self.archive.phone_stickers() {
@@ -108,17 +153,17 @@ impl Worker {
             if self.picker_downloads() >= sticker_pace::IN_FLIGHT {
                 break;
             }
-            if self.sticker_failed.contains(&sticker.hash)
-                || !self.sticker_fetches.insert(sticker.hash.clone())
+            if self.picker.failed.contains(&sticker.hash)
+                || !self.picker.fetches.insert(sticker.hash.clone())
             {
                 continue;
             }
             let Ok(meta) = wa::StickerMetadata::decode_from_slice(&sticker.raw) else {
-                self.sticker_fetches.remove(&sticker.hash);
+                self.picker.fetches.remove(&sticker.hash);
                 continue;
             };
             if attachment_is_too_large(meta.file_length) {
-                self.sticker_fetches.remove(&sticker.hash);
+                self.picker.fetches.remove(&sticker.hash);
                 log::info!("recent sticker exceeds the attachment download limit");
                 continue;
             }
@@ -141,7 +186,7 @@ impl Worker {
         }
         // Rows that failed this session are skipped below; asking for that
         // many more keeps them from filling the window and hiding the rest.
-        let limit = STICKER_FETCH_LIMIT + self.sticker_download_failed.len();
+        let limit = STICKER_FETCH_LIMIT + self.picker.downloads_failed.len();
         match self.archive.stickers_without_file(limit) {
             Ok(list) => {
                 for key in list {
@@ -153,8 +198,8 @@ impl Worker {
                         self.downloads
                             .contains(&(key.0.clone(), key.1.clone(), None));
                     if downloading
-                        || self.sticker_download_failed.contains(&key)
-                        || !self.sticker_downloads.insert(key.clone())
+                        || self.picker.downloads_failed.contains(&key)
+                        || !self.picker.downloads.insert(key.clone())
                     {
                         continue;
                     }
@@ -185,7 +230,7 @@ impl Worker {
 impl Worker {
     /// Files a downloaded picker sticker and starts the next missing ones.
     pub(super) fn sticker_fetched(&mut self, hash: String, result: Result<PathBuf, String>) {
-        self.sticker_fetches.remove(&hash);
+        self.picker.fetches.remove(&hash);
         match &result {
             Ok(path) => {
                 if self.archive.set_sticker_path(&hash, path).is_err() {
@@ -194,12 +239,12 @@ impl Worker {
             }
             Err(error) if sticker_pace::rate_limited(error) => {
                 log::warn!("sticker downloads paused: the server asked to slow down");
-                self.sticker_pace.limited(Instant::now());
-                self.sticker_resume = true;
+                self.picker.pace.limited(Instant::now());
+                self.picker.resume = true;
             }
             Err(_error) => {
                 log::warn!("could not fetch a sticker");
-                self.sticker_failed.insert(hash);
+                self.picker.failed.insert(hash);
             }
         }
         let arrived = result.is_ok();

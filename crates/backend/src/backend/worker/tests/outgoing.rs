@@ -163,7 +163,7 @@ fn edits_reach_the_archive_only_once_whatsapp_accepts_them() {
     assert!(stored(&worker).edited);
 
     let pending = worker.begin_edit(&chat, &id);
-    worker.edits.remove(&(chat.clone(), id.clone()));
+    worker.edits.latest.remove(&(chat.clone(), id.clone()));
     worker.edit_settled(chat.clone(), id.clone(), pending, Ok(text("Stale")));
     assert_eq!(
         stored(&worker).content,

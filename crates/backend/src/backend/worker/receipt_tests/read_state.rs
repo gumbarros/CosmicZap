@@ -362,7 +362,7 @@ fn live_read_self_and_played_self_emit_read_elsewhere() {
 
     worker.store_message(incoming("m4", 400), None, None);
     while events.try_recv().is_ok() {}
-    worker.privacy_ready = false;
+    worker.privacy.ready = false;
     worker.on_receipt(&receipt(PEER, &["m4"], ReceiptType::ReadSelf));
     assert!(
         !events

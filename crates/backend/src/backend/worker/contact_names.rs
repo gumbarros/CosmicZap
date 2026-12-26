@@ -10,6 +10,14 @@
 
 use super::*;
 
+/// The replay of the phone's contacts for their first names.
+pub(super) struct FirstNames {
+    /// The phone's contacts from before first names were kept were replayed.
+    pub(super) recovered: bool,
+    /// That replay is running.
+    pub(super) recovering: bool,
+}
+
 /// Archive marker: the contacts were replayed with their first names, and
 /// with whether each is saved (v2), which status audiences read: an archive
 /// from before the saved flag knows no contact as saved until this replay.
@@ -18,8 +26,8 @@ pub(super) const FIRST_NAMES_RECOVERED: &str = "contact_first_names_recovered_v2
 impl Worker {
     /// Replays the phone's contacts once, so each brings its first name.
     pub(super) fn recover_first_names(&mut self) {
-        if self.first_names_recovered
-            || self.first_names_recovering
+        if self.first_names.recovered
+            || self.first_names.recovering
             || !matches!(self.status, LinkStatus::Connected)
         {
             return;
@@ -27,7 +35,7 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.first_names_recovering = true;
+        self.first_names.recovering = true;
         log::info!("reading contact first names from the phone");
         let commands = self.commands.clone();
         tokio::spawn(async move {
@@ -52,14 +60,14 @@ impl Worker {
     /// The one-time contact replay finished, or waits for the next
     /// connection.
     pub(super) fn first_names_recovered(&mut self, complete: bool) {
-        self.first_names_recovering = false;
+        self.first_names.recovering = false;
         if !complete {
             log::warn!(
                 "contact first names from the phone not read yet; retrying on the next connection"
             );
             return;
         }
-        self.first_names_recovered = true;
+        self.first_names.recovered = true;
         if let Err(error) = self.archive.set_meta(FIRST_NAMES_RECOVERED, "complete") {
             log::warn!("could not record the contact first-name sync: {error}");
         }

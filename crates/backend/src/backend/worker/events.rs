@@ -11,7 +11,7 @@ impl Worker {
         generation: u64,
         event: Arc<wa_events::Event>,
     ) {
-        if generation == self.privacy_generation {
+        if generation == self.privacy.generation {
             self.handle_wa_event(event).await;
         }
     }
@@ -71,18 +71,18 @@ impl Worker {
             }
             E::PairingQrCode(qr) => {
                 // The prefix lets the phone camera open WhatsApp at Linked devices.
-                self.qr = Some(format!("{NATIVE_CAMERA_DEEP_LINK_PREFIX}{}", qr.code));
+                self.pairing.qr = Some(format!("{NATIVE_CAMERA_DEEP_LINK_PREFIX}{}", qr.code));
                 let status = self.unlinked();
                 self.set_status(status);
             }
             E::PairingCode(code) => {
-                self.pair_code = Some(code.code.clone());
+                self.pairing.code = Some(code.code.clone());
                 let status = self.unlinked();
                 self.set_status(status);
             }
             E::PairingCodeError(error) => {
-                self.pair_code = None;
-                self.pairing_phone = None;
+                self.pairing.code = None;
+                self.pairing.phone = None;
                 self.emit(Event::Error(
                     crate::i18n::gettext(self.locale, "Could not link by phone number: {}")
                         .replacen("{}", &error.error.to_string(), 1),
@@ -93,12 +93,12 @@ impl Worker {
                 // connection does: its QR refs may already be spent, which
                 // leaves nothing to show and no code to scan. A fresh client
                 // brings the QR screen back instead of an empty spinner.
-                if self.qr.is_none() {
+                if self.pairing.qr.is_none() {
                     let _ = self.commands.send(Command::Relink);
                 }
             }
             E::PairingQrCodesExhausted(exhausted) => {
-                self.qr = None;
+                self.pairing.qr = None;
                 let status = self.unlinked();
                 self.set_status(status);
                 // WhatsApp answers six QR refs and then ends the connection.
@@ -112,9 +112,9 @@ impl Worker {
                 }
             }
             E::PairSuccess(pair) => {
-                self.qr = None;
-                self.pair_code = None;
-                self.pairing_phone = None;
+                self.pairing.qr = None;
+                self.pairing.code = None;
+                self.pairing.phone = None;
                 self.remember_identity(Some(pair.id.clone()), Some(pair.lid.clone()), None);
                 self.set_status(LinkStatus::Connecting);
             }
@@ -130,7 +130,7 @@ impl Worker {
                 self.retry_message_removals();
                 self.refresh_communities();
                 // A new connection may reach a phone that was away before.
-                self.older_warned.clear();
+                self.older.warned.clear();
                 self.refresh_legacy_preferences();
                 self.retry_avatars();
                 self.pump_read_sync();
@@ -142,20 +142,20 @@ impl Worker {
                 self.recover_first_names();
                 self.ask_bot_names();
                 self.recover_stars();
-                self.wasa_bot_failure_resynced = false;
+                self.wasa.bot_failure_resynced = false;
                 self.recover_wasa_roots();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
                 if let Some(client) = self.client.clone() {
-                    let me = self.me_pn.clone().and_then(|pn| Self::jid_of(&pn));
+                    let me = self.own.pn.clone().and_then(|pn| Self::jid_of(&pn));
                     let commands = self.commands.clone();
-                    self.presence_generation = self.presence_generation.wrapping_add(1);
-                    self.online_sent = None;
-                    self.presence_in_flight = false;
-                    self.presence_refresh_pending = false;
-                    self.announce_presence(self.online_wanted);
-                    for chat in std::mem::take(&mut self.presence_waiting) {
+                    self.presence.generation = self.presence.generation.wrapping_add(1);
+                    self.presence.sent = None;
+                    self.presence.in_flight = false;
+                    self.presence.refresh_pending = false;
+                    self.announce_presence(self.presence.wanted);
+                    for chat in std::mem::take(&mut self.presence.waiting) {
                         self.subscribe_presence(chat);
                     }
                     spawn_pin_limit_check(client.clone(), self.events.clone(), self.waker.clone());
@@ -339,7 +339,11 @@ impl Worker {
                     self.emit_chat(&chat);
                 }
                 if let GroupNotificationAction::Description { description, .. } = &*update.action {
-                    *self.description_generation.entry(chat.clone()).or_default() += 1;
+                    *self
+                        .group_info
+                        .description_generation
+                        .entry(chat.clone())
+                        .or_default() += 1;
                     self.ensure_chat(&chat, None);
                     if self
                         .archive
@@ -601,7 +605,7 @@ impl Worker {
             }
             E::UserAboutUpdate(update) if self.is_me(&self.canonical(&update.jid)) => {
                 let _ = self.archive.set_meta("me_about", &update.status);
-                self.me_about = Some(update.status.clone()).filter(|about| !about.is_empty());
+                self.own.about = Some(update.status.clone()).filter(|about| !about.is_empty());
                 self.emit(self.me_event());
             }
             E::UnarchiveChatsSettingUpdate(update) => {
@@ -610,8 +614,8 @@ impl Worker {
                     .set_unarchive_chats_at(update.unarchive_chats, update.timestamp.as_millis())
                 {
                     Ok(unarchive) => {
-                        self.phone_unarchive_chats = Some(unarchive);
-                        self.phone_unarchive_unread = false;
+                        self.unarchive.phone = Some(unarchive);
+                        self.unarchive.phone_unread = false;
                     }
                     Err(error) => {
                         log::warn!("could not store the phone's archive setting: {error}")
@@ -621,13 +625,13 @@ impl Worker {
             E::DisableLinkPreviewsUpdate(update) => {
                 // The phone has spoken, stored or not, so the end of a
                 // snapshot must not take its silence for the default.
-                self.link_previews_unknown = false;
+                self.link_previews.unknown = false;
                 match self.archive.set_link_previews_disabled_at(
                     update.previews_disabled,
                     update.timestamp.as_millis(),
                 ) {
                     Ok(disabled) => {
-                        self.link_previews_disabled = disabled;
+                        self.link_previews.disabled = disabled;
                         self.emit(Event::LinkPreviewsDisabled(disabled));
                     }
                     Err(error) => {
@@ -636,7 +640,7 @@ impl Worker {
                 }
             }
             E::SelfPushNameUpdated(update) => {
-                self.me_name = Some(update.new_name.clone());
+                self.own.name = Some(update.new_name.clone());
                 let _ = self.archive.set_meta("me_name", &update.new_name);
                 self.emit(self.me_event());
                 self.push_name_synced();

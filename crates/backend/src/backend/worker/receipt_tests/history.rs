@@ -679,7 +679,7 @@ fn listable_archive_changes_are_reported_once_and_others_are_not() {
     );
     assert_eq!(changes(&events), [PEER], "an imported document");
     // A deletion WhatsApp accepted, for this account.
-    worker.me_pn = Some("15550001111".into());
+    worker.own.pn = Some("15550001111".into());
     worker.delete_message_here(PEER, "notes");
     assert_eq!(changes(&events), [PEER], "a deleted document");
     worker.delete_message_here(PEER, "plain");

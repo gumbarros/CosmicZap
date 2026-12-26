@@ -199,7 +199,7 @@ fn synthetic_history(chats: usize, messages: usize, per_chunk: usize) -> Vec<Par
 /// The phone's "delete for me" of `id`, as the runtime queues it.
 fn deletion(worker: &Worker, chat: &str, id: &str) -> RuntimeEvent {
     RuntimeEvent::MessageRemoval {
-        generation: worker.privacy_generation,
+        generation: worker.privacy.generation,
         event: Arc::new(wa_events::Event::DeleteMessageForMeUpdate(
             wa_events::DeleteMessageForMeUpdate::builder()
                 .chat_jid(chat.parse().unwrap())
@@ -252,7 +252,7 @@ fn history_write_bench() {
     let path = directory.path().join("archive.db");
     let (mut worker, events, _commands, _wa) = super::receipt_tests::worker();
     worker.archive = Archive::open_encrypted_for_test(&path, &[7; 32]).unwrap();
-    worker.me_pn = Some(ME_IN_GROUPS.to_owned());
+    worker.own.pn = Some(ME_IN_GROUPS.to_owned());
     let chat_ids: Vec<String> = chunks
         .iter()
         .flat_map(|chunk| &chunk.chats)
@@ -328,7 +328,7 @@ fn history_write_bench() {
 
 fn test_worker() -> (Worker, std::sync::mpsc::Receiver<Event>) {
     let (mut worker, events, _commands, _wa) = super::receipt_tests::worker();
-    worker.me_pn = Some(ME_IN_GROUPS.to_owned());
+    worker.own.pn = Some(ME_IN_GROUPS.to_owned());
     (worker, events)
 }
 

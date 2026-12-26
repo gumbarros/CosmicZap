@@ -448,7 +448,7 @@ impl Worker {
             Command::SetProxy(setting) => self.set_proxy(setting).await,
             Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
             Command::SetDownloadFolder(folder) => self.set_download_folder(folder),
-            Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
+            Command::SetKeepChatsArchived(keep) => self.unarchive.keep_archived = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
                 if let Err(error) = self.archive.set_notification_sound(&chat, sound.as_ref()) {
@@ -775,7 +775,7 @@ impl Worker {
                 expires_at,
                 result,
             } => {
-                if self.star_session != session
+                if self.stars.session != session
                     || self
                         .pin_generation
                         .get(&(chat.clone(), message.clone()))
@@ -871,7 +871,7 @@ impl Worker {
                 permanent,
                 request_generation,
             } => {
-                if request_generation == self.group_info_generation.get(&chat).copied().unwrap_or(0)
+                if request_generation == self.group_info.generation.get(&chat).copied().unwrap_or(0)
                 {
                     self.handle_failed_group(chat, permanent);
                 }
@@ -973,25 +973,36 @@ impl Worker {
                 settings,
                 settings_generation,
             } => {
-                if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0)
+                if request_generation != self.group_info.generation.get(&chat).copied().unwrap_or(0)
                 {
                     return;
                 }
                 // A snapshot asked for before a rename made here was confirmed
                 // may still carry the old subject: keep ours.
                 let name = name.filter(|_| {
-                    subject_generation >= self.subject_generation.get(&chat).copied().unwrap_or(0)
+                    subject_generation
+                        >= self
+                            .group_info
+                            .subject_generation
+                            .get(&chat)
+                            .copied()
+                            .unwrap_or(0)
                 });
                 if name.as_deref().is_none_or(|name| name.trim().is_empty()) {
                     self.handle_failed_group(chat.clone(), false);
                 } else {
-                    self.group_info_tries.remove(&chat);
-                    self.group_info_retry.retain(|(_, id)| id != &chat);
+                    self.group_info.tries.remove(&chat);
+                    self.group_info.retry.retain(|(_, id)| id != &chat);
                 }
                 // A snapshot asked for before a permission or member change
                 // made here was accepted may predate it: keep what we filed.
                 let current = settings_generation
-                    >= self.settings_generation.get(&chat).copied().unwrap_or(0);
+                    >= self
+                        .group_info
+                        .settings_generation
+                        .get(&chat)
+                        .copied()
+                        .unwrap_or(0);
                 let participants = if current {
                     participants
                 } else {
@@ -1010,7 +1021,12 @@ impl Worker {
                     let _ = self.archive.set_group_settings(&chat, &settings);
                 }
                 if description_generation
-                    >= self.description_generation.get(&chat).copied().unwrap_or(0)
+                    >= self
+                        .group_info
+                        .description_generation
+                        .get(&chat)
+                        .copied()
+                        .unwrap_or(0)
                 {
                     let _ = self.archive.set_group_description(&chat, &description);
                 }
@@ -1018,7 +1034,13 @@ impl Worker {
                 // remembered leave no longer holds. Only a snapshot asked for
                 // after the leave counts: one already in flight when it was
                 // confirmed still lists us and would undo it.
-                if leave_generation >= self.leave_generation.get(&chat).copied().unwrap_or(0)
+                if leave_generation
+                    >= self
+                        .group_info
+                        .leave_generation
+                        .get(&chat)
+                        .copied()
+                        .unwrap_or(0)
                     && participants.iter().any(|id| self.is_me(id))
                 {
                     let _ = self.archive.set_left(&chat, false);

@@ -75,7 +75,7 @@ async fn downloads_use_the_chosen_folder_and_fall_back_to_the_cache() {
     let chat = "200@s.whatsapp.net";
     worker.archive.ensure_chat(chat, "Alice").unwrap();
     let expected =
-        download_folders::account_folder(&chosen, &worker.dirs.id, worker.me_pn.as_deref())
+        download_folders::account_folder(&chosen, &worker.dirs.id, worker.own.pn.as_deref())
             .join("Alice");
     assert_eq!(worker.download_dir(chat), expected);
     assert!(
@@ -133,13 +133,13 @@ fn the_account_download_folder_stays_put_across_identity_forms() {
     worker.download_folder = Some(root.path().to_owned());
     let chat = "200@s.whatsapp.net";
     worker.archive.ensure_chat(chat, "Alice").unwrap();
-    worker.me_pn = Some("15550001111@s.whatsapp.net".into());
-    worker.me_lid = None;
+    worker.own.pn = Some("15550001111@s.whatsapp.net".into());
+    worker.own.lid = None;
     let first = worker.download_dir(chat);
     assert_eq!(first, root.path().join("+15550001111").join("Alice"));
-    worker.me_lid = Some("1001@lid".into());
+    worker.own.lid = Some("1001@lid".into());
     assert_eq!(worker.download_dir(chat), first);
-    worker.me_pn = Some("15550001111:3@s.whatsapp.net".into());
+    worker.own.pn = Some("15550001111:3@s.whatsapp.net".into());
     assert_eq!(worker.download_dir(chat), first);
 }
 
@@ -183,7 +183,7 @@ fn linked_download_directories_use_the_cache() {
     let chat = "200@s.whatsapp.net";
     worker.archive.ensure_chat(chat, "Alice").unwrap();
     let folder =
-        download_folders::account_folder(root.path(), &worker.dirs.id, worker.me_pn.as_deref())
+        download_folders::account_folder(root.path(), &worker.dirs.id, worker.own.pn.as_deref())
             .join("Alice");
     let account = folder.parent().unwrap();
     std::os::unix::fs::symlink(outside.path(), account).unwrap();
@@ -202,7 +202,7 @@ async fn chosen_folder_cleanup_runs_once_per_account_and_root() {
     let (mut worker, _events, _, _) = receipt_tests::worker();
     let root = tempfile::tempdir().unwrap();
     let dir =
-        download_folders::account_folder(root.path(), &worker.dirs.id, worker.me_pn.as_deref())
+        download_folders::account_folder(root.path(), &worker.dirs.id, worker.own.pn.as_deref())
             .join("Alice");
     std::fs::create_dir_all(&dir).unwrap();
     let partial = dir.join(".photo.0123456789abcdef.part");

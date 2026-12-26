@@ -30,10 +30,10 @@ async fn empty_group_metadata_preserves_titles_and_retries_with_backoff() {
         worker.archive.chat(chat).unwrap().unwrap().name,
         "Weekend plans"
     );
-    assert_eq!(worker.group_info_retry.len(), 1);
+    assert_eq!(worker.group_info.retry.len(), 1);
     worker.request_group_info(chat, false);
     assert!(
-        worker.group_info_queue.is_empty(),
+        worker.group_info.queue.is_empty(),
         "incoming traffic must respect backoff"
     );
     worker
@@ -59,7 +59,7 @@ async fn empty_group_metadata_preserves_titles_and_retries_with_backoff() {
         worker.archive.chat(chat).unwrap().unwrap().name,
         "Current title"
     );
-    assert!(worker.group_info_retry.is_empty());
+    assert!(worker.group_info.retry.is_empty());
 }
 
 #[tokio::test]
@@ -67,11 +67,11 @@ async fn a_stale_metadata_snapshot_cannot_undo_a_leave() {
     let (mut worker, _events, _inbox, _wa) = worker();
     let chat = "fixture@g.us";
     worker.archive.ensure_chat(chat, "Weekend plans").unwrap();
-    worker.me_pn = Some(ME.into());
+    worker.own.pn = Some(ME.into());
     worker.archive.set_left(chat, true).unwrap();
     // The leave was confirmed after this request went out, so the answer
     // still lists us and must not resurrect the chat.
-    worker.leave_generation.insert(chat.into(), 1);
+    worker.group_info.leave_generation.insert(chat.into(), 1);
     worker
         .handle_command(Command::GroupInfo {
             chat: chat.into(),
@@ -133,10 +133,10 @@ fn cached_empty_subjects_are_recovered_and_permanent_failures_stop() {
         .unwrap();
     worker.archive.rename_chat(chat, "").unwrap();
     worker.request_group_info(chat, false);
-    assert_eq!(worker.group_info_queue.pop_front().as_deref(), Some(chat));
+    assert_eq!(worker.group_info.queue.pop_front().as_deref(), Some(chat));
     worker.handle_failed_group(chat.into(), true);
     worker.request_group_info(chat, false);
-    assert!(worker.group_info_queue.is_empty());
+    assert!(worker.group_info.queue.is_empty());
 }
 
 /// The metadata says who may edit the group's info, and a group whose
@@ -153,11 +153,11 @@ async fn group_metadata_records_who_may_edit_its_info() {
         .unwrap();
     worker.request_group_info(chat, false);
     assert_eq!(
-        worker.group_info_queue.pop_front().as_deref(),
+        worker.group_info.queue.pop_front().as_deref(),
         Some(chat),
         "the edit rights are not known yet"
     );
-    worker.group_info_requested.clear();
+    worker.group_info.requested.clear();
     worker
         .handle_command(Command::GroupInfo {
             chat: chat.into(),
@@ -182,7 +182,7 @@ async fn group_metadata_records_who_may_edit_its_info() {
     assert!(row.admin);
     assert!(row.can_edit_info());
     worker.request_group_info(chat, false);
-    assert!(worker.group_info_queue.is_empty(), "nothing left to ask");
+    assert!(worker.group_info.queue.is_empty(), "nothing left to ask");
 }
 
 /// WhatsApp's lock and unlock notices change who may edit at once.
@@ -214,7 +214,7 @@ async fn group_lock_notices_apply_before_the_refresh() {
             expected
         );
         assert_eq!(
-            worker.group_info_queue.front().map(String::as_str),
+            worker.group_info.queue.front().map(String::as_str),
             Some(group),
             "the metadata is refreshed too"
         );
@@ -229,8 +229,8 @@ async fn a_remove_notice_naming_us_leaves_the_group() {
     use whatsapp_rust::wacore::stanza::groups::{GroupNotificationAction, GroupParticipantInfo};
     let (mut worker, _events, _inbox, _wa) = worker();
     let our_lid = "15550009999@lid";
-    worker.me_pn = Some(ME.into());
-    worker.me_lid = Some(our_lid.into());
+    worker.own.pn = Some(ME.into());
+    worker.own.lid = Some(our_lid.into());
     let members = [PEER.to_owned(), ME.to_owned()];
     let member = |jid: &str, phone_number: Option<&str>, lid: Option<&str>| {
         let parse = |jid: &str| jid.parse().unwrap();
@@ -305,7 +305,7 @@ async fn created_group_notice_files_the_chat() {
     let chat = worker.archive.chat(group).unwrap().unwrap();
     assert_eq!(chat.last_activity, 100, "dated by the notice, not last");
     assert_eq!(
-        worker.group_info_queue.front().map(String::as_str),
+        worker.group_info.queue.front().map(String::as_str),
         Some(group)
     );
 }
@@ -371,7 +371,7 @@ fn old_groups_without_a_description_refresh_metadata() {
         .unwrap();
     worker.request_group_info(group, false);
     assert_eq!(
-        worker.group_info_queue.front().map(String::as_str),
+        worker.group_info.queue.front().map(String::as_str),
         Some(group)
     );
 }
@@ -409,9 +409,9 @@ async fn group_description_metadata_reaches_ui_without_repeated_queries() {
             )));
         // A fresh worker's request set is empty too: the archive alone
         // must distinguish an absent description from an unknown one.
-        worker.group_info_requested.clear();
+        worker.group_info.requested.clear();
         worker.request_group_info(group, false);
-        assert!(worker.group_info_queue.is_empty());
+        assert!(worker.group_info.queue.is_empty());
     }
 }
 
@@ -454,7 +454,7 @@ async fn group_description_notices_change_and_remove_before_the_refresh() {
             Event::ChatUpdated(row) if row.group_description.as_deref() == Some(expected)
         )));
         assert_eq!(
-            worker.group_info_queue.front().map(String::as_str),
+            worker.group_info.queue.front().map(String::as_str),
             Some(group)
         );
     }
@@ -487,7 +487,8 @@ async fn group_description_notice_survives_an_earlier_metadata_answer() {
             description: "Old description".into(),
             description_generation: 0,
             request_generation: worker
-                .group_info_generation
+                .group_info
+                .generation
                 .get(group)
                 .copied()
                 .unwrap_or(0),
@@ -541,7 +542,7 @@ async fn group_description_cache_survives_failed_metadata_refreshes() {
             .as_deref(),
         Some("Cached description")
     );
-    assert_eq!(worker.group_info_retry.len(), 1);
+    assert_eq!(worker.group_info.retry.len(), 1);
 }
 
 #[tokio::test]
@@ -574,7 +575,8 @@ async fn superseded_group_metadata_replies_cannot_overwrite_description() {
         worker.request_group_info(group, true);
         let older = snapshot(
             worker
-                .group_info_generation
+                .group_info
+                .generation
                 .get(group)
                 .copied()
                 .unwrap_or(0),
@@ -583,7 +585,8 @@ async fn superseded_group_metadata_replies_cannot_overwrite_description() {
         worker.request_group_info(group, true);
         let newer = snapshot(
             worker
-                .group_info_generation
+                .group_info
+                .generation
                 .get(group)
                 .copied()
                 .unwrap_or(0),
@@ -641,13 +644,15 @@ async fn superseded_group_metadata_failures_cannot_reset_the_new_request() {
         let group = "fixture@g.us";
         worker.request_group_info(group, true);
         let older = worker
-            .group_info_generation
+            .group_info
+            .generation
             .get(group)
             .copied()
             .unwrap_or(0);
         worker.request_group_info(group, true);
         let newer = worker
-            .group_info_generation
+            .group_info
+            .generation
             .get(group)
             .copied()
             .unwrap_or(0);
@@ -658,12 +663,12 @@ async fn superseded_group_metadata_failures_cannot_reset_the_new_request() {
                 permanent,
             })
             .await;
-        assert!(worker.group_info_requested.contains(group));
+        assert!(worker.group_info.requested.contains(group));
         assert!(
-            worker.group_info_retry.is_empty(),
+            worker.group_info.retry.is_empty(),
             "only the current operation may schedule a retry"
         );
-        assert!(!worker.group_info_tries.contains_key(group));
+        assert!(!worker.group_info.tries.contains_key(group));
         worker
             .handle_command(Command::GroupInfoFailed {
                 chat: group.into(),
@@ -671,6 +676,6 @@ async fn superseded_group_metadata_failures_cannot_reset_the_new_request() {
                 permanent: false,
             })
             .await;
-        assert_eq!(worker.group_info_retry.len(), 1);
+        assert_eq!(worker.group_info.retry.len(), 1);
     }
 }

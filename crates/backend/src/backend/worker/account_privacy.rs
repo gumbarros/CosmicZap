@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// Whether private content may be shown yet, and the recovery of the phone's lock state.
+pub(super) struct PrivacyGate {
+    /// Private content may reach the UI.
+    pub(super) ready: bool,
+    /// Phone lock state is known to be mirrored in the archive.
+    pub(super) confirmed: bool,
+    /// Lock state must be rebuilt from a snapshot rather than caught up.
+    pub(super) snapshot: bool,
+    /// When content is shown even though lock state is still unconfirmed.
+    pub(super) reveal_at: Option<Instant>,
+    pub(super) attempts: u32,
+    pub(super) warned: bool,
+    pub(super) recovering: bool,
+    pub(super) generation: u64,
+    pub(super) retry: Instant,
+}
+
 pub(super) fn account_allows_receipts(
     settings: &whatsapp_rust::wacore::iq::privacy::PrivacySettingsResponse,
 ) -> bool {
@@ -63,9 +80,9 @@ pub(super) fn privacy_backoff(attempts: u32) -> Duration {
 
 impl Worker {
     pub(super) fn refresh_legacy_preferences(&mut self) {
-        if self.privacy_confirmed
-            || self.privacy_recovering
-            || Instant::now() < self.privacy_retry
+        if self.privacy.confirmed
+            || self.privacy.recovering
+            || Instant::now() < self.privacy.retry
             || !matches!(self.status, LinkStatus::Connected)
         {
             return;
@@ -73,28 +90,28 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        if !self.privacy_ready && self.privacy_reveal_at.is_none() {
-            self.privacy_reveal_at = Some(Instant::now() + PRIVACY_GRACE);
+        if !self.privacy.ready && self.privacy.reveal_at.is_none() {
+            self.privacy.reveal_at = Some(Instant::now() + PRIVACY_GRACE);
         }
-        self.privacy_recovering = true;
+        self.privacy.recovering = true;
         let sender = self.wa_sender.clone();
-        let generation = self.privacy_generation;
+        let generation = self.privacy.generation;
         // Chat locks live in RegularLow. A snapshot discards and rebuilds the
         // collection, which only an archive that predates lock mirroring needs;
         // an incremental sync waits for the library's own first sync instead of
         // racing it.
-        let mode = if self.privacy_snapshot {
+        let mode = if self.privacy.snapshot {
             whatsapp_rust::AppStateResyncMode::Snapshot
         } else {
             whatsapp_rust::AppStateResyncMode::Incremental
         };
-        if !self.privacy_ready {
+        if !self.privacy.ready {
             self.emit(Event::Syncing(true));
         }
         // An upgraded archive also recovers mute settings and pin order from
         // RegularHigh once, but only the lock collection holds content back.
         let mut collections = vec![whatsapp_rust::WAPatchName::RegularLow];
-        if self.privacy_snapshot {
+        if self.privacy.snapshot {
             collections.push(whatsapp_rust::WAPatchName::RegularHigh);
         }
         tokio::spawn(async move {
@@ -134,10 +151,10 @@ impl Worker {
     pub(super) fn preferences_recovered(&mut self, generation: u64, locks: bool, complete: bool) {
         // A completed task from an unlinked device cannot authorize showing
         // chats belonging to the next linked account.
-        if generation != self.privacy_generation {
+        if generation != self.privacy.generation {
             return;
         }
-        self.privacy_recovering = false;
+        self.privacy.recovering = false;
         if locks
             && (!complete
                 || self
@@ -147,16 +164,16 @@ impl Worker {
         {
             // Without `complete` the marker stays unset, so the next start
             // retries the settings this run could not recover.
-            self.privacy_confirmed = true;
-            self.privacy_snapshot = false;
-            self.privacy_reveal_at = None;
+            self.privacy.confirmed = true;
+            self.privacy.snapshot = false;
+            self.privacy.reveal_at = None;
             self.reveal_private_content();
         } else {
-            self.privacy_attempts = self.privacy_attempts.saturating_add(1);
-            self.privacy_retry = Instant::now() + privacy_backoff(self.privacy_attempts);
+            self.privacy.attempts = self.privacy.attempts.saturating_add(1);
+            self.privacy.retry = Instant::now() + privacy_backoff(self.privacy.attempts);
             log::warn!(
                 "chat lock state recovery failed (attempt {}); retrying later",
-                self.privacy_attempts
+                self.privacy.attempts
             );
             // Waiting longer does not help a failed sync: show what is known.
             self.reveal_unconfirmed();
@@ -165,7 +182,8 @@ impl Worker {
 
     pub(super) fn reveal_unconfirmed_after_grace(&mut self) {
         if self
-            .privacy_reveal_at
+            .privacy
+            .reveal_at
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.reveal_unconfirmed();
@@ -175,22 +193,22 @@ impl Worker {
     /// Shows chats whose lock state could not be confirmed yet. Chats already
     /// known to be locked stay hidden, and later lock updates still apply.
     pub(super) fn reveal_unconfirmed(&mut self) {
-        self.privacy_reveal_at = None;
-        if self.privacy_ready {
+        self.privacy.reveal_at = None;
+        if self.privacy.ready {
             return;
         }
         self.reveal_private_content();
-        if !self.privacy_warned {
-            self.privacy_warned = true;
+        if !self.privacy.warned {
+            self.privacy.warned = true;
             self.emit(Event::Info(crate::i18n::gettext(self.locale, "Couldn't confirm which chats are locked on your phone yet. Chats locked there may appear until they sync.").into_owned()));
         }
     }
 
     pub(super) fn reveal_private_content(&mut self) {
-        if self.privacy_ready {
+        if self.privacy.ready {
             return;
         }
-        self.privacy_ready = true;
+        self.privacy.ready = true;
         self.load_state();
         self.publish_blocklist(None);
         self.emit(Event::Syncing(self.syncing));

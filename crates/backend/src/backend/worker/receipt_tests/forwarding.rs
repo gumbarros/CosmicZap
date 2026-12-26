@@ -43,7 +43,7 @@ fn a_serial_forward_starts_the_next_job_on_the_running_one_ack() {
 #[test]
 fn locked_chats_accept_sends_but_not_forwards() {
     let (mut worker, _events, _inbox, _wa) = worker();
-    worker.privacy_ready = true;
+    worker.privacy.ready = true;
     worker
         .archive
         .upsert_chat(&Chat::new(PEER.to_owned(), "Fixture".to_owned()))
@@ -59,7 +59,7 @@ fn locked_chats_accept_sends_but_not_forwards() {
 fn queued_forwards_recheck_destination_authority_before_starting() {
     for unavailable in ["locked", "left", "read-only", "privacy"] {
         let (mut worker, _events, _inbox, _wa) = worker();
-        worker.privacy_ready = true;
+        worker.privacy.ready = true;
         let chat = Chat::new(PEER.to_owned(), "Fixture".to_owned());
         worker.archive.upsert_chat(&chat).unwrap();
         let mut queue = ForwardQueue::new();
@@ -86,7 +86,7 @@ fn queued_forwards_recheck_destination_authority_before_starting() {
                 .archive
                 .set_group_info(PEER, None, &[], true)
                 .unwrap(),
-            _ => worker.privacy_ready = false,
+            _ => worker.privacy.ready = false,
         }
         assert!(
             worker.next_writable_forward("running").is_none(),
@@ -104,7 +104,7 @@ fn queued_forwards_recheck_destination_authority_before_starting() {
         );
     }
     let (mut worker, events, _inbox, _wa) = worker();
-    worker.privacy_ready = true;
+    worker.privacy.ready = true;
     let mut queue = ForwardQueue::new();
     let blocked = "blocked@s.whatsapp.net".to_owned();
     let chat = Chat::new(blocked.clone(), "Fixture".to_owned());
@@ -201,7 +201,7 @@ fn the_forwarding_limit_follows_the_forwarding_score() {
 async fn a_batch_over_the_forwarding_limit_is_refused_whole() {
     for (score, recipients) in [(Some(127), 2), (None, 6)] {
         let (mut worker, events, _inbox, _wa) = worker();
-        worker.privacy_ready = true;
+        worker.privacy.ready = true;
         store_forwarded(&worker, "source", score);
         let to_chats: Vec<ChatId> = (0..recipients)
             .map(|index| format!("1555000{index:04}@s.whatsapp.net"))

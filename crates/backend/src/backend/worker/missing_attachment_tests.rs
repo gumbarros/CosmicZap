@@ -45,7 +45,7 @@ async fn showing_a_missing_attachment_restores_its_download() {
 #[test]
 fn a_failed_open_gives_the_message_its_download_back() {
     let (mut worker, events, _, _) = receipt_tests::worker();
-    worker.privacy_ready = true;
+    worker.privacy.ready = true;
     let cache = worker.dirs.media_cache_dir();
     std::fs::create_dir_all(&cache).unwrap();
     let gone = cache.join("gone.jpg");
@@ -168,7 +168,7 @@ fn our_revoke_keeps_the_file_and_original_until_whatsapp_accepts_it() {
 #[test]
 fn a_failed_open_repoints_a_moved_file() {
     let (mut worker, _, _, _) = receipt_tests::worker();
-    worker.privacy_ready = true;
+    worker.privacy.ready = true;
     let cache = worker.dirs.media_cache_dir();
     std::fs::create_dir_all(&cache).unwrap();
     let copy = cache.join("moved.jpg");
@@ -182,7 +182,7 @@ fn a_failed_open_repoints_a_moved_file() {
 #[test]
 fn only_the_file_still_named_and_really_gone_counts() {
     let (mut worker, _, _, _) = receipt_tests::worker();
-    worker.privacy_ready = true;
+    worker.privacy.ready = true;
     let cache = worker.dirs.media_cache_dir();
     std::fs::create_dir_all(&cache).unwrap();
     let newer = cache.join("newer.jpg");

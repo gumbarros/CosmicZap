@@ -2,6 +2,35 @@
 
 use super::*;
 
+/// Group metadata requests, and the generations that keep a stale answer from undoing a newer change.
+#[derive(Default)]
+pub(super) struct GroupInfoState {
+    /// Groups queued or already requested. Queries are rate-limited.
+    pub(super) requested: HashSet<String>,
+    /// Pending group metadata queue.
+    pub(super) queue: std::collections::VecDeque<String>,
+    /// Group metadata attempt counts.
+    pub(super) tries: HashMap<String, u32>,
+    /// Next retry time for failed group metadata requests.
+    pub(super) retry: Vec<(Instant, String)>,
+    /// Superseded metadata operations cannot update the archive or retry queue.
+    pub(super) generation: HashMap<String, u64>,
+    /// Bumped whenever a leave is confirmed. `query_group_info` runs in a
+    /// spawned task, so metadata asked for before the leave can land after it;
+    /// the snapshot carries the generation it was issued in and a stale one
+    /// cannot resurrect the chat.
+    pub(super) leave_generation: HashMap<String, u64>,
+    /// Bumped whenever a rename made here is confirmed, for the same reason:
+    /// metadata asked for before it must not bring the old subject back.
+    pub(super) subject_generation: HashMap<String, u64>,
+    /// Bumped whenever a permission or member change made here is accepted:
+    /// metadata asked for before it (the library joins a query already in
+    /// flight) must not bring the old permissions or members back.
+    pub(super) settings_generation: HashMap<String, u64>,
+    /// Description notices must outlive metadata requested before they arrived.
+    pub(super) description_generation: HashMap<String, u64>,
+}
+
 impl Worker {
     /// Asks for a group's new photo.
     pub(super) fn pick_group_picture(&mut self, chat: ChatId) {
@@ -48,13 +77,13 @@ impl Worker {
     pub(super) fn request_group_info(&mut self, id: &str, force: bool) {
         if force {
             // Invalidate in-flight replies as soon as a replacement is queued.
-            *self.group_info_generation.entry(id.to_owned()).or_default() += 1;
-            self.group_info_requested.remove(id);
-            self.group_info_retry.retain(|(_, chat)| chat != id);
-            self.group_info_queue.retain(|chat| chat != id);
-            self.group_info_tries.remove(id);
+            *self.group_info.generation.entry(id.to_owned()).or_default() += 1;
+            self.group_info.requested.remove(id);
+            self.group_info.retry.retain(|(_, chat)| chat != id);
+            self.group_info.queue.retain(|chat| chat != id);
+            self.group_info.tries.remove(id);
         } else {
-            if self.group_info_retry.iter().any(|(_, chat)| chat == id) {
+            if self.group_info.retry.iter().any(|(_, chat)| chat == id) {
                 return;
             }
             let known = self.archive.chat(id).ok().flatten().is_some_and(|chat| {
@@ -74,13 +103,13 @@ impl Worker {
                 return;
             }
         }
-        if !self.group_info_requested.insert(id.to_owned()) {
+        if !self.group_info.requested.insert(id.to_owned()) {
             return;
         }
         if force {
-            self.group_info_queue.push_front(id.to_owned());
+            self.group_info.queue.push_front(id.to_owned());
         } else {
-            self.group_info_queue.push_back(id.to_owned());
+            self.group_info.queue.push_back(id.to_owned());
         }
     }
 
@@ -94,26 +123,26 @@ impl Worker {
     pub(super) fn pump_group_info(&mut self) {
         let now = Instant::now();
         let due: Vec<String> = {
-            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.group_info_retry)
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.group_info.retry)
                 .into_iter()
                 .partition(|(at, _)| *at <= now);
-            self.group_info_retry = later;
+            self.group_info.retry = later;
             due.into_iter().map(|(_, id)| id).collect()
         };
         for id in due {
-            if self.group_info_requested.insert(id.clone()) {
-                self.group_info_queue.push_back(id);
+            if self.group_info.requested.insert(id.clone()) {
+                self.group_info.queue.push_back(id);
             }
         }
         for _ in 0..2 {
-            let Some(id) = self.group_info_queue.pop_front() else {
+            let Some(id) = self.group_info.queue.pop_front() else {
                 return;
             };
             // A late failure can requeue a group deleted in the meantime.
             if self.archive.removal_point(&id).ok().flatten().is_some()
                 && self.archive.chat(&id).ok().flatten().is_none()
             {
-                self.group_info_requested.remove(&id);
+                self.group_info.requested.remove(&id);
                 continue;
             }
             self.query_group_info(&id);
@@ -122,19 +151,20 @@ impl Worker {
 
     /// Schedules metadata retry with backoff, or stops on permanent failure.
     pub(super) fn handle_failed_group(&mut self, chat: String, permanent: bool) {
-        self.group_info_retry.retain(|(_, id)| id != &chat);
-        self.group_info_requested.remove(&chat);
+        self.group_info.retry.retain(|(_, id)| id != &chat);
+        self.group_info.requested.remove(&chat);
         if permanent {
-            self.group_info_tries.remove(&chat);
-            self.group_info_requested.insert(chat);
+            self.group_info.tries.remove(&chat);
+            self.group_info.requested.insert(chat);
         } else {
-            let tries = self.group_info_tries.entry(chat.clone()).or_insert(0);
+            let tries = self.group_info.tries.entry(chat.clone()).or_insert(0);
             *tries += 1;
             if *tries <= 7 {
-                self.group_info_retry
+                self.group_info
+                    .retry
                     .push((Instant::now() + Self::group_retry_delay(*tries), chat));
             } else {
-                self.group_info_requested.insert(chat);
+                self.group_info.requested.insert(chat);
             }
         }
     }
@@ -143,10 +173,10 @@ impl Worker {
     pub(super) fn query_group_info(&mut self, id: &str) {
         let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(id)) else {
             // Requeue until the link is available.
-            self.group_info_requested.remove(id);
-            let tries = self.group_info_tries.entry(id.to_owned()).or_insert(0);
+            self.group_info.requested.remove(id);
+            let tries = self.group_info.tries.entry(id.to_owned()).or_insert(0);
             *tries += 1;
-            self.group_info_retry.push((
+            self.group_info.retry.push((
                 Instant::now() + Self::group_retry_delay(*tries),
                 id.to_owned(),
             ));
@@ -155,16 +185,36 @@ impl Worker {
         let commands = self.commands.clone();
         let chat = id.to_owned();
         // Retries and forced refreshes each own their completion.
-        let request_generation = self.group_info_generation.entry(chat.clone()).or_default();
+        let request_generation = self.group_info.generation.entry(chat.clone()).or_default();
         *request_generation += 1;
         let request_generation = *request_generation;
         // The answer can land after a leave confirmed while it was in flight.
-        let leave_generation = self.leave_generation.get(id).copied().unwrap_or(0);
+        let leave_generation = self
+            .group_info
+            .leave_generation
+            .get(id)
+            .copied()
+            .unwrap_or(0);
         // Likewise after a rename made here, which the answer may predate.
-        let subject_generation = self.subject_generation.get(id).copied().unwrap_or(0);
-        let description_generation = self.description_generation.get(id).copied().unwrap_or(0);
-        let settings_generation = self.settings_generation.get(id).copied().unwrap_or(0);
-        let me: Vec<String> = [self.me_pn.clone(), self.me_lid.clone()]
+        let subject_generation = self
+            .group_info
+            .subject_generation
+            .get(id)
+            .copied()
+            .unwrap_or(0);
+        let description_generation = self
+            .group_info
+            .description_generation
+            .get(id)
+            .copied()
+            .unwrap_or(0);
+        let settings_generation = self
+            .group_info
+            .settings_generation
+            .get(id)
+            .copied()
+            .unwrap_or(0);
+        let me: Vec<String> = [self.own.pn.clone(), self.own.lid.clone()]
             .into_iter()
             .flatten()
             .collect();
@@ -442,13 +492,21 @@ impl Worker {
         match (result, edit) {
             (Ok(()), GroupEdit::Name(name)) => {
                 // Metadata asked for before now may still name the old subject.
-                *self.subject_generation.entry(chat.clone()).or_default() += 1;
+                *self
+                    .group_info
+                    .subject_generation
+                    .entry(chat.clone())
+                    .or_default() += 1;
                 let _ = self.archive.rename_chat(&chat, &name);
                 self.emit_chat(&chat);
             }
             (Ok(()), GroupEdit::Description(description)) => {
                 // Metadata asked for before now may still hold the old text.
-                *self.description_generation.entry(chat.clone()).or_default() += 1;
+                *self
+                    .group_info
+                    .description_generation
+                    .entry(chat.clone())
+                    .or_default() += 1;
                 let _ = self.archive.set_group_description(&chat, &description);
                 self.emit_chat(&chat);
             }
@@ -567,7 +625,11 @@ impl Worker {
     /// Marks the chat as one we can no longer post in, once the phone agreed.
     pub(super) fn finish_leave(&mut self, chat: &str, archive: bool) {
         // Any metadata already in flight belongs to the state before this.
-        *self.leave_generation.entry(chat.to_owned()).or_default() += 1;
+        *self
+            .group_info
+            .leave_generation
+            .entry(chat.to_owned())
+            .or_default() += 1;
         let Ok(Some(row)) = self.archive.chat(chat) else {
             return;
         };

@@ -251,7 +251,7 @@ async fn link_preview_setting_follows_the_phone() {
                 .build(),
         )))
         .await;
-    assert!(worker.link_previews_disabled);
+    assert!(worker.link_previews.disabled);
     assert!(
         events
             .try_iter()
@@ -262,13 +262,13 @@ async fn link_preview_setting_follows_the_phone() {
 #[test]
 fn an_unread_phone_setting_is_read_again_before_settings_decide() {
     let (mut worker, _events, _inbox, _wa) = worker();
-    worker.keep_chats_archived = true;
+    worker.unarchive.keep_archived = true;
     // Stored by an earlier session, but unreadable at this one's start.
     worker.archive.set_unarchive_chats_at(true, 100).unwrap();
-    worker.phone_unarchive_unread = true;
+    worker.unarchive.phone_unread = true;
     assert!(
         !worker.keeps_chats_archived(),
         "the phone's stored setting decides"
     );
-    assert!(!worker.phone_unarchive_unread);
+    assert!(!worker.unarchive.phone_unread);
 }

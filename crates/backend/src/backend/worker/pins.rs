@@ -23,7 +23,7 @@ impl Worker {
     ) {
         let pinned = duration.is_some();
         let generation = self.next_pin_generation(&chat, &id);
-        let session = self.star_session;
+        let session = self.stars.session;
         let commands = self.commands.clone();
         let now = crate::util::now();
         let expires_at = duration.map_or(0, |d| now.saturating_add(d.secs()));

@@ -175,7 +175,7 @@ impl Worker {
         is_parent_group: bool,
         is_default_sub_group: bool,
     ) {
-        if request_generation != self.group_info_generation.get(&chat).copied().unwrap_or(0) {
+        if request_generation != self.group_info.generation.get(&chat).copied().unwrap_or(0) {
             return;
         }
         let _ = self.archive.set_group_community_meta(
@@ -244,7 +244,7 @@ impl Worker {
                     false,
                     is_default,
                 );
-                self.group_info_requested.remove(&subgroup);
+                self.group_info.requested.remove(&subgroup);
                 self.query_group_info(&subgroup);
                 self.emit_chats();
                 self.refresh_communities();

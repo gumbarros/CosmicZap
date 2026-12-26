@@ -337,7 +337,7 @@ impl Worker {
 
     /// Rechecks the current privacy and chat state at the worker's send boundary.
     pub(super) fn destination_writable(&self, chat: &str) -> bool {
-        self.privacy_ready
+        self.privacy.ready
             && !self.blocklist.contains(&self.canonical_str(chat))
             && match self.archive.chat(chat) {
                 Ok(Some(chat)) => chat.can_send(),

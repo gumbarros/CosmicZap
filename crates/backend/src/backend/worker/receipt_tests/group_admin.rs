@@ -33,7 +33,7 @@ async fn a_group_description_is_filed_once_whatsapp_accepts_it() {
         .handle_command(edit(&"x".repeat(crate::model::GROUP_DESCRIPTION_LIMIT + 1)))
         .await;
     assert_eq!(errors(&events).len(), 1, "too long");
-    let generation = |worker: &Worker| worker.description_generation.get(chat).copied();
+    let generation = |worker: &Worker| worker.group_info.description_generation.get(chat).copied();
     let stored = |worker: &Worker| {
         worker
             .archive
@@ -199,14 +199,14 @@ async fn a_refused_group_edit_keeps_the_old_value_and_relearns_the_rights() {
         "Weekend plans"
     );
     assert_eq!(
-        worker.group_info_queue.front().map(String::as_str),
+        worker.group_info.queue.front().map(String::as_str),
         Some(chat)
     );
 
     // A refused timer names the timer, not the group's name and photo,
     // and relearns the rights the same way.
-    worker.group_info_queue.clear();
-    worker.group_info_requested.clear();
+    worker.group_info.queue.clear();
+    worker.group_info.requested.clear();
     worker
         .handle_command(Command::GroupEdited {
             chat: chat.into(),
@@ -223,12 +223,12 @@ async fn a_refused_group_edit_keeps_the_old_value_and_relearns_the_rights() {
         ]
     );
     assert_eq!(
-        worker.group_info_queue.front().map(String::as_str),
+        worker.group_info.queue.front().map(String::as_str),
         Some(chat)
     );
 
-    worker.group_info_queue.clear();
-    worker.group_info_requested.clear();
+    worker.group_info.queue.clear();
+    worker.group_info.requested.clear();
     for (edit, said) in [
         (
             GroupEdit::Name("Trip".into()),
@@ -258,7 +258,7 @@ async fn a_refused_group_edit_keeps_the_old_value_and_relearns_the_rights() {
         assert_eq!(errors(&events), vec!["saving".to_owned(), said.to_owned()]);
     }
     assert!(
-        worker.group_info_queue.is_empty(),
+        worker.group_info.queue.is_empty(),
         "the rights were not the problem"
     );
 }
@@ -400,22 +400,22 @@ fn group_questions_wait_in_line() {
     worker.request_group_info("1-1@g.us", false);
     worker.request_group_info("2-2@g.us", false);
     worker.request_group_info("1-1@g.us", false);
-    assert_eq!(worker.group_info_queue.len(), 2, "asked once each");
+    assert_eq!(worker.group_info.queue.len(), 2, "asked once each");
     // Forced requests go to the front.
     worker.request_group_info("1-1@g.us", true);
     assert_eq!(
-        worker.group_info_queue.front().map(String::as_str),
+        worker.group_info.queue.front().map(String::as_str),
         Some("1-1@g.us")
     );
     // Without a client, processing schedules a retry.
     worker.pump_group_info();
-    assert!(worker.group_info_queue.is_empty() || worker.group_info_retry.len() >= 2);
+    assert!(worker.group_info.queue.is_empty() || worker.group_info.retry.len() >= 2);
     // Permanent failures are not requeued.
-    worker.group_info_retry.clear();
+    worker.group_info.retry.clear();
     worker.handle_failed_group("gone@g.us".to_owned(), true);
-    assert!(worker.group_info_retry.is_empty());
+    assert!(worker.group_info.retry.is_empty());
     // Retry transient failures after their delay.
     worker.handle_failed_group("busy@g.us".to_owned(), false);
-    assert_eq!(worker.group_info_retry.len(), 1);
-    assert_eq!(worker.group_info_tries.get("busy@g.us"), Some(&1));
+    assert_eq!(worker.group_info.retry.len(), 1);
+    assert_eq!(worker.group_info.tries.get("busy@g.us"), Some(&1));
 }

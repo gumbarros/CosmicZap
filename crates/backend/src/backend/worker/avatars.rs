@@ -267,7 +267,7 @@ impl Worker {
         }
         // Try both of our ids for our profile picture.
         let candidates: Vec<Jid> = if self.is_me(&id) || id == self.me() {
-            [self.me_pn.clone(), self.me_lid.clone()]
+            [self.own.pn.clone(), self.own.lid.clone()]
                 .into_iter()
                 .flatten()
                 .filter_map(|id| Self::jid_of(&id))

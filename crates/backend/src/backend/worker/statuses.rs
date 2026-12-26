@@ -490,7 +490,7 @@ impl Worker {
         let status = StatusUpdate {
             id,
             sender: self.me(),
-            sender_name: self.me_name.clone(),
+            sender_name: self.own.name.clone(),
             timestamp: crate::util::now(),
             from_me: true,
             content,

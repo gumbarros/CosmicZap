@@ -169,7 +169,7 @@ impl Worker {
     /// would wait for it forever: a chat opened then stayed empty until a new
     /// message arrived (#180).
     pub(super) fn withhold(&mut self, page: WithheldPage) -> bool {
-        if self.privacy_ready {
+        if self.privacy.ready {
             return false;
         }
         if !self.withheld_pages.contains(&page) {

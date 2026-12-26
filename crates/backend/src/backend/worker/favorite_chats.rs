@@ -151,7 +151,7 @@ impl Worker {
         if self.archive.favorites_synced_at().ok().flatten().is_none() {
             self.favorite_chats.reading = true;
             let sender = self.wa_sender.clone();
-            let generation = self.privacy_generation;
+            let generation = self.privacy.generation;
             tokio::spawn(async move {
                 use whatsapp_rust::WAPatchName;
                 let complete = match client
@@ -200,7 +200,7 @@ impl Worker {
     /// The snapshot finished. Every list the phone had is applied by now, so
     /// a list still unknown is an empty one.
     pub(super) fn favorite_chats_read(&mut self, generation: u64, complete: bool) {
-        if generation != self.privacy_generation {
+        if generation != self.privacy.generation {
             return;
         }
         self.favorite_chats.reading = false;
@@ -356,7 +356,7 @@ mod tests {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.set_favorite_chat(PEER, true);
         worker.favorite_chats.reading = true;
-        worker.favorite_chats_read(worker.privacy_generation, true);
+        worker.favorite_chats_read(worker.privacy.generation, true);
         assert_eq!(worker.archive.favorites_synced_at().unwrap(), Some(0));
         let (_, list) = worker.favorites_to_send().expect("ours");
         assert_eq!(list.len(), 1);

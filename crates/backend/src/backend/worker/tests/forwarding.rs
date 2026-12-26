@@ -85,7 +85,7 @@ fn forwarding_spells_out_mentions_instead_of_tagging_again() {
     let (mut worker, _, _, _) = receipt_tests::worker();
     let me = worker.me();
     let me_user = me.split('@').next().unwrap().to_owned();
-    worker.me_name = Some("Carmine".into());
+    worker.own.name = Some("Carmine".into());
     worker
         .lid_to_pn
         .insert("100000000001".into(), "4915700000001".into());

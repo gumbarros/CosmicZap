@@ -1,6 +1,20 @@
 use super::*;
 use crate::backend::ArchiveFailure;
 
+/// Whether a new message takes its chat out of the archive.
+pub(super) struct UnarchiveRule {
+    /// Settings' "Keep chats archived", for an account whose phone has not
+    /// sent its own. Off, a new message unarchives its chat here, as the
+    /// phone does; WhatsApp sends no mutation for it.
+    pub(super) keep_archived: bool,
+    /// The phone's own "Keep chats archived", inverted as WhatsApp sends it
+    /// (`Some(true)`: a new message unarchives). It wins over Settings'.
+    pub(super) phone: Option<bool>,
+    /// The stored phone setting could not be read at startup; it is read
+    /// again when needed, and chats stay archived until it is.
+    pub(super) phone_unread: bool,
+}
+
 impl Worker {
     pub(super) fn cancel_archive(&mut self, chat: &str) {
         let pending: Vec<_> = self

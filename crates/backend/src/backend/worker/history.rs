@@ -511,7 +511,7 @@ impl Worker {
                     self.emit_message(&id, &row.id);
                 }
             }
-            if !metadata && self.pending_older.contains_key(&id) {
+            if !metadata && self.older.pending.contains_key(&id) {
                 log::info!(
                     "history reload: archived added={added}, repeated={repeated}, removed={removed}, failed={failed}"
                 );

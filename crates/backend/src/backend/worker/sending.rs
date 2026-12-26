@@ -209,7 +209,7 @@ impl Worker {
     ) -> (wa::Message, Content, Option<Vec<u8>>) {
         let mut message = outgoing_text(text.clone(), context, mentions);
         let matched = preview
-            .filter(|_| !self.link_previews_disabled)
+            .filter(|_| !self.link_previews.disabled)
             .and_then(|preview| {
                 let link = crate::safety::first_link(&text)?;
                 (crate::safety::preview_url(&link).as_deref()
@@ -234,16 +234,16 @@ impl Worker {
     /// Reads the page behind a link for the composer, replacing a fetch still
     /// running. Nothing is fetched while the phone has previews disabled.
     pub(super) fn fetch_link_preview(&mut self, url: String) {
-        if let Some(previous) = self.preview_fetch.take() {
+        if let Some(previous) = self.link_previews.fetch.take() {
             previous.abort();
         }
-        if self.link_previews_disabled {
+        if self.link_previews.disabled {
             self.emit(Event::LinkPreview { url, preview: None });
             return;
         }
         let events = self.events.clone();
         let waker = self.waker.clone();
-        self.preview_fetch = Some(tokio::spawn(async move {
+        self.link_previews.fetch = Some(tokio::spawn(async move {
             let preview = link_preview::fetch(url.clone()).await;
             let _ = events.send(Event::LinkPreview { url, preview });
             waker.wake();
@@ -383,7 +383,7 @@ impl Worker {
         let done = match turn {
             // Staged before a sign-out: the account it was meant for is gone.
             // Dropping `done` lets the next one in line go.
-            Some(turn) if turn.generation != self.privacy_generation => return,
+            Some(turn) if turn.generation != self.privacy.generation => return,
             // The reader cancelled first, even if this was already queued: the
             // strip has left, so nothing may reach the chat. Past this point
             // a cancel finds the message committed and changes nothing.
@@ -396,7 +396,7 @@ impl Worker {
             Some(turn) => Some(turn.done),
             None => None,
         };
-        self.sticker_uploads.remove(&row.id);
+        self.sticker_sends.uploads.remove(&row.id);
         // A row filed before its upload, like a sticker's, may have moved to
         // the chat's phone number since.
         let chat = self.canonical_str(&chat);

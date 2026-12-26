@@ -233,7 +233,7 @@ fn a_contact_update_keeps_its_whole_first_name() {
 fn the_contact_replay_brings_first_names_saved_before_they_were_kept() {
     const ID: &str = "15551234568@s.whatsapp.net";
     let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
-    worker.first_names_recovered = false;
+    worker.first_names.recovered = false;
     // Synced before first names were kept: the full name alone.
     let contact = Contact {
         id: ID.into(),
@@ -262,9 +262,9 @@ fn the_contact_replay_brings_first_names_saved_before_they_were_kept() {
     assert_eq!(stored.first_name.as_deref(), Some("Mary Ann"));
 
     // An unfinished replay is asked again on the next connection.
-    worker.first_names_recovering = true;
+    worker.first_names.recovering = true;
     worker.first_names_recovered(false);
-    assert!(!worker.first_names_recovered && !worker.first_names_recovering);
+    assert!(!worker.first_names.recovered && !worker.first_names.recovering);
     assert_eq!(
         worker
             .archive
@@ -274,7 +274,7 @@ fn the_contact_replay_brings_first_names_saved_before_they_were_kept() {
     );
     // A finished one is never asked again.
     worker.first_names_recovered(true);
-    assert!(worker.first_names_recovered);
+    assert!(worker.first_names.recovered);
     assert_eq!(
         worker
             .archive
@@ -300,10 +300,10 @@ fn an_account_without_about_text_loads_none() {
     let (mut worker, _events, _, _) = receipt_tests::worker();
     worker.archive.set_meta("me_about", "").unwrap();
     worker.load_state();
-    assert_eq!(worker.me_about, None);
+    assert_eq!(worker.own.about, None);
     worker.archive.set_meta("me_about", "Busy").unwrap();
     worker.load_state();
-    assert_eq!(worker.me_about.as_deref(), Some("Busy"));
+    assert_eq!(worker.own.about.as_deref(), Some("Busy"));
 }
 
 #[tokio::test]
@@ -316,8 +316,8 @@ async fn a_saved_profile_updates_our_name_and_about() {
             picture: false,
         })
         .await;
-    assert_eq!(worker.me_name.as_deref(), Some("Carmine"));
-    assert_eq!(worker.me_about.as_deref(), Some("Busy"));
+    assert_eq!(worker.own.name.as_deref(), Some("Carmine"));
+    assert_eq!(worker.own.about.as_deref(), Some("Busy"));
     assert!(events.try_iter().any(|event| matches!(
         event,
         Event::Me { name: Some(name), about: Some(about), .. }
@@ -331,8 +331,8 @@ async fn a_saved_profile_updates_our_name_and_about() {
             picture: false,
         })
         .await;
-    assert_eq!(worker.me_name.as_deref(), Some("Carmine"));
-    assert_eq!(worker.me_about, None);
+    assert_eq!(worker.own.name.as_deref(), Some("Carmine"));
+    assert_eq!(worker.own.about, None);
     assert_eq!(
         worker.archive.meta("me_about").unwrap().as_deref(),
         Some("")

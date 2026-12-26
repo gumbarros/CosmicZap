@@ -201,17 +201,17 @@ async fn a_rate_limit_keeps_the_click_on_a_sticker() {
     let (mut worker, _events, _, _) = receipt_tests::worker();
     let message = fixture(Target::Document);
     let key = (message.chat, message.id);
-    worker.sticker_clicked.insert(key.clone());
-    worker.sticker_downloads.insert(key.clone());
+    worker.picker.clicked.insert(key.clone());
+    worker.picker.downloads.insert(key.clone());
     let limited = Err("MediaFailure { iq_code: Some(429) }".to_owned());
     finish(&mut worker, Target::Document, limited).await;
-    assert!(worker.sticker_resume);
-    assert!(worker.sticker_clicked.contains(&key));
-    worker.sticker_downloads.insert(key.clone());
+    assert!(worker.picker.resume);
+    assert!(worker.picker.clicked.contains(&key));
+    worker.picker.downloads.insert(key.clone());
     let gone = Err("MediaFailure { http_status: Some(404) }".to_owned());
     finish(&mut worker, Target::Document, gone).await;
-    assert!(!worker.sticker_clicked.contains(&key), "used once");
-    assert!(!worker.sticker_download_failed.contains(&key));
+    assert!(!worker.picker.clicked.contains(&key), "used once");
+    assert!(!worker.picker.downloads_failed.contains(&key));
 }
 
 /// A storage error does not enter the picker's retry/re-upload path or refill the same file.
@@ -227,17 +227,17 @@ async fn picker_storage_failure_does_not_retry_the_network_download() {
     };
     worker.archive.insert_message(&message, None).unwrap();
     let key = (message.chat.clone(), message.id.clone());
-    worker.sticker_downloads.insert(key.clone());
-    worker.sticker_clicked.insert(key.clone());
+    worker.picker.downloads.insert(key.clone());
+    worker.picker.clicked.insert(key.clone());
     worker
         .downloads
         .insert((message.chat.clone(), message.id.clone(), None));
     crate::archive::tests::set_derived_update_failure(&worker.archive, true);
     finish(&mut worker, Target::Document, Ok(file.path().to_owned())).await;
     assert!(outcome(&events).is_err());
-    assert!(worker.sticker_download_failed.contains(&key));
-    assert!(!worker.sticker_retried.contains(&key));
-    assert!(worker.downloads.is_empty() && worker.sticker_downloads.is_empty());
+    assert!(worker.picker.downloads_failed.contains(&key));
+    assert!(!worker.picker.retried.contains(&key));
+    assert!(worker.downloads.is_empty() && worker.picker.downloads.is_empty());
     assert!(commands.try_recv().is_err());
     assert!(file.path().is_file());
 }

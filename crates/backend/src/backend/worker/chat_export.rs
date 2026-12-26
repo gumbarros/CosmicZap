@@ -117,7 +117,7 @@ impl Worker {
         self.stop_chat_export().await;
         let chat = self.canonical_str(&chat);
         if !self.chat_export.allowed
-            || !self.privacy_ready
+            || !self.privacy.ready
             || !self
                 .archive
                 .chat(&chat)
@@ -202,7 +202,7 @@ impl Worker {
             });
             return;
         };
-        if !self.chat_export.allowed || !self.privacy_ready {
+        if !self.chat_export.allowed || !self.privacy.ready {
             self.chat_export.job = None;
             self.emit(Event::ChatExportFinished {
                 request,

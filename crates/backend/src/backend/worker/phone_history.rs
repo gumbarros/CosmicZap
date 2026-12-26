@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// Requests to the phone for older messages.
+#[derive(Default)]
+pub(super) struct OlderHistory {
+    /// Numbers phone-history requests, so a send result or a late answer is
+    /// matched to the request it belongs to rather than to whichever request
+    /// the chat has now.
+    pub(super) serial: u64,
+    /// Requests that timed out but whose answer may still arrive, oldest
+    /// first and bounded. A late answer is matched to one of these instead of
+    /// being taken for a newer request of the same chat.
+    pub(super) late: VecDeque<LateOlder>,
+    /// Whether an answer has carried the id of the request it answers. Until
+    /// one has, an answer with an unknown id is still matched by its chat.
+    pub(super) ids_match: bool,
+    /// Pending phone-history requests by chat.
+    pub(super) pending: HashMap<ChatId, OlderRequest>,
+    /// Chats already told that the phone did not answer; cleared when the
+    /// phone sends that chat's history or the link reconnects.
+    pub(super) warned: HashSet<ChatId>,
+    /// Whether the window shows the phone-silence warning. Any page from the
+    /// phone takes it back, so it outlives `warned`'s resets.
+    pub(super) silence_shown: bool,
+}
+
 /// Phone history-request timeout.
 pub(super) const PHONE_PATIENCE: Duration = Duration::from_secs(30);
 
@@ -46,7 +70,7 @@ pub(super) const LATE_OLDER_LIMIT: usize = 32;
 pub(super) enum AnswerOwner {
     /// The chat's request still waiting.
     Pending,
-    /// A request that timed out, by its place in `late_older`.
+    /// A request that timed out, by its place in `late`.
     Late(usize),
     /// No request here asked for it.
     Unclaimed,
@@ -57,8 +81,8 @@ impl Worker {
     /// warn again then: a chat warned before would otherwise stay quiet
     /// through a new silence while no warning is on screen.
     pub(super) fn retract_phone_silence(&mut self) {
-        if std::mem::take(&mut self.phone_silence_shown) {
-            self.older_warned.clear();
+        if std::mem::take(&mut self.older.silence_shown) {
+            self.older.warned.clear();
             self.emit(Event::PhoneAnswered);
         }
     }
@@ -77,11 +101,11 @@ impl Worker {
             let more = count > 0 && more_on_phone != Some(false);
             if count > 0 {
                 // The phone answers for this chat again; a later silence is news.
-                self.older_warned.remove(&chat);
+                self.older.warned.remove(&chat);
             }
             match self.owner_of_answer(&chat, session) {
                 AnswerOwner::Pending => {
-                    let Some(request) = self.pending_older.remove(&chat) else {
+                    let Some(request) = self.older.pending.remove(&chat) else {
                         continue;
                     };
                     if request.background {
@@ -125,7 +149,7 @@ impl Worker {
                     // The answer to a request that already timed out is
                     // archived; tell the app to page again. A reader's
                     // request shows it, a background one stays quiet.
-                    let late = self.late_older.remove(index);
+                    let late = self.older.late.remove(index);
                     let silent = late.as_ref().is_none_or(|late| late.background);
                     if late.is_some_and(|late| late.background) {
                         self.prefetch.answered_late(&chat);
@@ -154,21 +178,22 @@ impl Worker {
     /// an answer is matched by its chat, which is what the phone's ordering
     /// allows and what this worker did before ids were kept.
     pub(super) fn owner_of_answer(&mut self, chat: &str, session: Option<&str>) -> AnswerOwner {
-        let pending = self.pending_older.get(chat);
+        let pending = self.older.pending.get(chat);
         if let Some(id) = session {
             if pending.is_some_and(|request| request.request.as_deref() == Some(id)) {
-                self.older_ids_match = true;
+                self.older.ids_match = true;
                 return AnswerOwner::Pending;
             }
             if let Some(index) = self
-                .late_older
+                .older
+                .late
                 .iter()
                 .position(|late| late.chat == chat && late.request.as_deref() == Some(id))
             {
-                self.older_ids_match = true;
+                self.older.ids_match = true;
                 return AnswerOwner::Late(index);
             }
-            if self.older_ids_match {
+            if self.older.ids_match {
                 // The id is none of ours. Only a request whose send has not
                 // returned yet has no id to compare, and may be this one.
                 return if pending.is_some_and(|request| request.request.is_none()) {
@@ -181,7 +206,7 @@ impl Worker {
         if pending.is_some() {
             return AnswerOwner::Pending;
         }
-        match self.late_older.iter().position(|late| late.chat == chat) {
+        match self.older.late.iter().position(|late| late.chat == chat) {
             Some(index) => AnswerOwner::Late(index),
             None => AnswerOwner::Unclaimed,
         }
@@ -189,10 +214,10 @@ impl Worker {
 
     /// Remembers a request that timed out, in case its answer still comes.
     pub(super) fn remember_late(&mut self, chat: ChatId, request: OlderRequest) {
-        if self.late_older.len() >= LATE_OLDER_LIMIT {
-            self.late_older.pop_front();
+        if self.older.late.len() >= LATE_OLDER_LIMIT {
+            self.older.late.pop_front();
         }
-        self.late_older.push_back(LateOlder {
+        self.older.late.push_back(LateOlder {
             chat,
             serial: request.serial,
             background: request.background,
@@ -203,13 +228,14 @@ impl Worker {
     /// Times out unanswered phone-history requests.
     pub(super) fn expire_older_requests(&mut self) {
         let expired: Vec<ChatId> = self
-            .pending_older
+            .older
+            .pending
             .iter()
             .filter(|(_, request)| request.asked.elapsed() > PHONE_PATIENCE)
             .map(|(chat, _)| chat.clone())
             .collect();
         for chat in expired {
-            let Some(request) = self.pending_older.remove(&chat) else {
+            let Some(request) = self.older.pending.remove(&chat) else {
                 continue;
             };
             let (explicit, background) = (request.explicit, request.background);
@@ -234,9 +260,9 @@ impl Worker {
             // chat unanswered when it has nothing to add, so only a request
             // the reader made reports the silence, once per chat; later
             // retries back off quietly.
-            if explicit && self.older_warned.insert(chat) {
+            if explicit && self.older.warned.insert(chat) {
                 log::info!("older history: no matching reply before timeout");
-                self.phone_silence_shown = true;
+                self.older.silence_shown = true;
                 self.emit(Event::PhoneSilent(
                     crate::i18n::gettext(
                         self.locale,
@@ -252,7 +278,7 @@ impl Worker {
     /// `background` marks a prefetch request: it never moves the view and its
     /// failures stay quiet. Returns whether a request was sent.
     pub(super) fn fetch_older(&mut self, chat: ChatId, explicit: bool, background: bool) -> bool {
-        if let Some(request) = self.pending_older.get_mut(&chat) {
+        if let Some(request) = self.older.pending.get_mut(&chat) {
             // The reader scrolled up while an automatic request was waiting.
             request.explicit |= explicit;
             if !background && request.background {
@@ -284,13 +310,13 @@ impl Worker {
     }
 
     pub(super) fn reload_history(&mut self, chat: ChatId, message: String) {
-        if let Some(request) = self.pending_older.get(&chat) {
+        if let Some(request) = self.older.pending.get(&chat) {
             if !request.background {
                 return;
             }
             // A background request is in the way of one the reader made.
             // It steps aside and its answer, if it comes, stays quiet.
-            if let Some(request) = self.pending_older.remove(&chat) {
+            if let Some(request) = self.older.pending.remove(&chat) {
                 self.prefetch.promote(&chat);
                 self.remember_late(chat.clone(), request);
             }
@@ -309,7 +335,7 @@ impl Worker {
         };
         // This repairs gaps inside existing history, even when the phone has
         // already told us there is nothing before the start of the chat.
-        self.older_warned.remove(&chat);
+        self.older.warned.remove(&chat);
         self.request_history(
             chat,
             anchor.id,
@@ -340,9 +366,9 @@ impl Worker {
             }
             return false;
         };
-        self.older_serial += 1;
-        let serial = self.older_serial;
-        self.pending_older.insert(
+        self.older.serial += 1;
+        let serial = self.older.serial;
+        self.older.pending.insert(
             chat.clone(),
             OlderRequest {
                 asked: Instant::now(),
@@ -391,13 +417,15 @@ impl Worker {
     /// matched to it.
     pub(super) fn older_sent(&mut self, chat: ChatId, serial: u64, request: String) {
         if let Some(pending) = self
-            .pending_older
+            .older
+            .pending
             .get_mut(&chat)
             .filter(|pending| pending.serial == serial)
         {
             pending.request = Some(request);
         } else if let Some(late) = self
-            .late_older
+            .older
+            .late
             .iter_mut()
             .find(|late| late.serial == serial)
         {
@@ -409,15 +437,16 @@ impl Worker {
     /// to is finished: a newer request for the same chat keeps waiting.
     pub(super) fn older_failed(&mut self, chat: ChatId, serial: u64, error: String) {
         if !self
-            .pending_older
+            .older
+            .pending
             .get(&chat)
             .is_some_and(|pending| pending.serial == serial)
         {
             // Its timeout has already been reported.
-            self.late_older.retain(|late| late.serial != serial);
+            self.older.late.retain(|late| late.serial != serial);
             return;
         }
-        let Some(request) = self.pending_older.remove(&chat) else {
+        let Some(request) = self.older.pending.remove(&chat) else {
             return;
         };
         if request.background {
@@ -435,7 +464,7 @@ impl Worker {
             silent: false,
         });
         // Automatic requests retry quietly, as their timeouts do.
-        if request.explicit && self.older_warned.insert(chat) {
+        if request.explicit && self.older.warned.insert(chat) {
             self.emit(Event::Error(error));
         }
     }

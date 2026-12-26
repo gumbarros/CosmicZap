@@ -6,7 +6,8 @@ const CHAT: &str = "4915700000002@s.whatsapp.net";
 fn waiting(worker: &mut Worker, explicit: bool) {
     asked(worker, explicit, false, 0, None);
     worker
-        .pending_older
+        .older
+        .pending
         .get_mut(CHAT)
         .expect("the request")
         .asked = Instant::now()
@@ -23,7 +24,7 @@ fn asked(
     serial: u64,
     request: Option<&str>,
 ) {
-    worker.pending_older.insert(
+    worker.older.pending.insert(
         CHAT.to_owned(),
         OlderRequest {
             asked: Instant::now(),
@@ -73,7 +74,7 @@ fn a_background_page_stays_quiet() {
     let events = drain(&events);
     assert_eq!(silences(&events), [true]);
     assert_eq!(pages(&events), 0, "the view does not move");
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
     assert!(
         worker
             .prefetch
@@ -94,7 +95,7 @@ fn a_background_timeout_does_not_back_off_other_chats() {
         Chat::new("other@s.whatsapp.net".into(), "Other".into()),
     ]);
     asked(&mut worker, false, true, 1, Some("bg"));
-    worker.pending_older.get_mut(CHAT).unwrap().asked =
+    worker.older.pending.get_mut(CHAT).unwrap().asked =
         Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
     worker.expire_older_requests();
     assert_eq!(silences(&drain(&events)), [true]);
@@ -115,7 +116,7 @@ fn the_reader_takes_over_a_background_request() {
     prefetching(&mut worker);
     asked(&mut worker, false, true, 1, Some("bg"));
     assert!(!worker.fetch_older(CHAT.to_owned(), true, false));
-    let request = &worker.pending_older[CHAT];
+    let request = &worker.older.pending[CHAT];
     assert!(!request.background && request.explicit);
     let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
     worker.answer_older(filed, Some("bg"));
@@ -133,7 +134,7 @@ fn a_late_background_answer_does_not_take_the_readers_request() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     prefetching(&mut worker);
     asked(&mut worker, false, true, 1, Some("bg"));
-    worker.pending_older.get_mut(CHAT).unwrap().asked =
+    worker.older.pending.get_mut(CHAT).unwrap().asked =
         Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
     worker.expire_older_requests();
     let timeout = drain(&events);
@@ -147,7 +148,7 @@ fn a_late_background_answer_does_not_take_the_readers_request() {
     assert_eq!(silences(&early), [true]);
     assert_eq!(pages(&early), 0);
     assert_eq!(
-        worker.pending_older[CHAT].serial, 2,
+        worker.older.pending[CHAT].serial, 2,
         "the reader's request still waits"
     );
 
@@ -156,7 +157,7 @@ fn a_late_background_answer_does_not_take_the_readers_request() {
     let events = drain(&events);
     assert_eq!(silences(&events), [false]);
     assert_eq!(pages(&events), 1);
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
 }
 
 /// A matched late page breaks the timeout streak without completing or
@@ -169,21 +170,21 @@ fn a_late_background_page_resets_the_timeout_streak() {
         .prefetch
         .set_chats(&[Chat::new(CHAT.into(), "First".into())]);
     asked(&mut worker, false, true, 1, Some("old"));
-    worker.pending_older.get_mut(CHAT).unwrap().asked =
+    worker.older.pending.get_mut(CHAT).unwrap().asked =
         Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
     worker.expire_older_requests();
     drain(&events);
 
     worker.prefetch.start_history(CHAT.into());
     asked(&mut worker, false, true, 2, Some("new"));
-    let asked_at = worker.pending_older[CHAT].asked;
-    let before = worker.pending_older[CHAT].before.clone();
+    let asked_at = worker.older.pending[CHAT].asked;
+    let before = worker.older.pending[CHAT].before.clone();
     let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
     worker.answer_older(filed, Some("old"));
     let late = drain(&events);
     assert_eq!(silences(&late), [true]);
     assert_eq!(pages(&late), 0);
-    let pending = &worker.pending_older[CHAT];
+    let pending = &worker.older.pending[CHAT];
     assert_eq!(pending.serial, 2);
     assert_eq!(pending.request.as_deref(), Some("new"));
     assert_eq!(pending.asked, asked_at);
@@ -201,7 +202,7 @@ fn a_late_background_page_resets_the_timeout_streak() {
             worker.prefetch.start_history(CHAT.into());
             asked(&mut worker, false, true, serial, Some("third"));
         }
-        worker.pending_older.get_mut(CHAT).unwrap().asked =
+        worker.older.pending.get_mut(CHAT).unwrap().asked =
             Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
         worker.expire_older_requests();
         drain(&events);
@@ -225,7 +226,7 @@ fn without_ids_answers_are_matched_by_chat() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     prefetching(&mut worker);
     asked(&mut worker, false, true, 1, None);
-    worker.pending_older.get_mut(CHAT).unwrap().asked =
+    worker.older.pending.get_mut(CHAT).unwrap().asked =
         Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
     worker.expire_older_requests();
     drain(&events);
@@ -240,7 +241,7 @@ fn without_ids_answers_are_matched_by_chat() {
     let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[40]), false);
     worker.answer_older(filed, None);
     assert_eq!(silences(&drain(&events)), [true]);
-    assert!(worker.late_older.is_empty());
+    assert!(worker.older.late.is_empty());
 }
 
 /// Once answers are known to carry the request's id, an answer with an
@@ -249,14 +250,14 @@ fn without_ids_answers_are_matched_by_chat() {
 #[test]
 fn an_answer_to_someone_elses_request_leaves_the_reader_waiting() {
     let (mut worker, events, _, _) = receipt_tests::worker();
-    worker.older_ids_match = true;
+    worker.older.ids_match = true;
     asked(&mut worker, true, false, 1, Some("reader"));
     let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
     worker.answer_older(filed, Some("poll"));
     let events = drain(&events);
     assert_eq!(silences(&events), [true]);
     assert_eq!(pages(&events), 0);
-    assert!(worker.pending_older.contains_key(CHAT));
+    assert!(worker.older.pending.contains_key(CHAT));
 }
 
 /// A request whose send has not returned has no id yet. Its answer can
@@ -264,12 +265,12 @@ fn an_answer_to_someone_elses_request_leaves_the_reader_waiting() {
 #[test]
 fn an_answer_that_overtakes_its_send_result_is_still_matched() {
     let (mut worker, events, _, _) = receipt_tests::worker();
-    worker.older_ids_match = true;
+    worker.older.ids_match = true;
     asked(&mut worker, true, false, 1, None);
     let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
     worker.answer_older(filed, Some("reader"));
     assert_eq!(silences(&drain(&events)), [false]);
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
 }
 
 /// The send result names the request by its serial, so it lands on the
@@ -278,7 +279,7 @@ fn an_answer_that_overtakes_its_send_result_is_still_matched() {
 async fn the_send_result_records_the_requests_id() {
     let (mut worker, _events, _, _) = receipt_tests::worker();
     asked(&mut worker, false, true, 1, None);
-    worker.pending_older.get_mut(CHAT).unwrap().asked =
+    worker.older.pending.get_mut(CHAT).unwrap().asked =
         Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
     worker.expire_older_requests();
     asked(&mut worker, true, false, 2, None);
@@ -291,9 +292,9 @@ async fn the_send_result_records_the_requests_id() {
             })
             .await;
     }
-    assert_eq!(worker.late_older[0].request.as_deref(), Some("bg"));
+    assert_eq!(worker.older.late[0].request.as_deref(), Some("bg"));
     assert_eq!(
-        worker.pending_older[CHAT].request.as_deref(),
+        worker.older.pending[CHAT].request.as_deref(),
         Some("reader")
     );
 }
@@ -304,7 +305,7 @@ async fn the_send_result_records_the_requests_id() {
 async fn a_late_send_failure_leaves_the_newer_request() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     asked(&mut worker, false, true, 1, None);
-    worker.pending_older.get_mut(CHAT).unwrap().asked =
+    worker.older.pending.get_mut(CHAT).unwrap().asked =
         Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
     worker.expire_older_requests();
     drain(&events);
@@ -319,8 +320,8 @@ async fn a_late_send_failure_leaves_the_newer_request() {
     let events = drain(&events);
     assert!(silences(&events).is_empty(), "{events:?}");
     assert_eq!(warnings(&events), 0);
-    assert_eq!(worker.pending_older[CHAT].serial, 2);
-    assert!(worker.late_older.is_empty());
+    assert_eq!(worker.older.pending[CHAT].serial, 2);
+    assert!(worker.older.late.is_empty());
 }
 
 /// A background request that fails is its own failure: nothing is shown
@@ -340,7 +341,7 @@ async fn a_background_failure_stays_quiet() {
     let events = drain(&events);
     assert_eq!(silences(&events), [true]);
     assert_eq!(warnings(&events), 0);
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
 }
 
 /// Timed-out requests are remembered for their late answers, but only so
@@ -350,11 +351,11 @@ fn late_requests_are_bounded() {
     let (mut worker, _events, _, _) = receipt_tests::worker();
     for serial in 0..(LATE_OLDER_LIMIT as u64 + 5) {
         waiting(&mut worker, false);
-        worker.pending_older.get_mut(CHAT).unwrap().serial = serial;
+        worker.older.pending.get_mut(CHAT).unwrap().serial = serial;
         worker.expire_older_requests();
     }
-    assert_eq!(worker.late_older.len(), LATE_OLDER_LIMIT);
-    assert_eq!(worker.late_older[0].serial, 5, "the oldest go first");
+    assert_eq!(worker.older.late.len(), LATE_OLDER_LIMIT);
+    assert_eq!(worker.older.late[0].serial, 5, "the oldest go first");
 }
 
 fn drain(events: &std::sync::mpsc::Receiver<Event>) -> Vec<Event> {
@@ -389,7 +390,7 @@ fn an_unanswered_automatic_request_stays_silent() {
         Some(true),
         "the app backs off and may retry"
     );
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
 }
 
 #[test]
@@ -453,7 +454,7 @@ fn a_warning_from_before_a_reconnect_is_still_taken_back() {
     worker.expire_older_requests();
     assert_eq!(warnings(&drain(&events)), 1);
 
-    worker.older_warned.clear();
+    worker.older.warned.clear();
     let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
     worker.answer_older(filed, None);
     assert!(resolved(&drain(&events)));
@@ -528,7 +529,7 @@ fn scrolling_up_during_an_automatic_request_makes_it_the_readers() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     waiting(&mut worker, false);
     worker.fetch_older(CHAT.to_owned(), true, false);
-    assert!(worker.pending_older[CHAT].explicit);
+    assert!(worker.older.pending[CHAT].explicit);
     worker.expire_older_requests();
     assert_eq!(warnings(&drain(&events)), 1);
 }
@@ -568,7 +569,7 @@ fn a_chat_at_its_start_is_not_asked_again() {
         Some(false),
         "the app stops asking"
     );
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
 }
 
 #[test]
@@ -596,7 +597,7 @@ fn history_fidelity_reload_returns_overlapping_rows_before_its_anchor() {
         messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["m50", "m75"]
     );
-    assert!(worker.pending_older.is_empty());
+    assert!(worker.older.pending.is_empty());
 
     // A known start prevents fetching older history, but not repairing it.
     worker.reload_history(CHAT.into(), "m100".into());

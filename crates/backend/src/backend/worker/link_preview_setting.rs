@@ -11,6 +11,19 @@
 
 use super::*;
 
+/// Whether links are previewed, and the composer's preview.
+pub(super) struct LinkPreviews {
+    /// The phone's own "Disable link previews": while on, nothing is fetched
+    /// for a link we send. Also on until the phone has said.
+    pub(super) disabled: bool,
+    /// The phone has not said yet, so its setting is read from a snapshot.
+    pub(super) unknown: bool,
+    /// That read is running.
+    pub(super) reading: bool,
+    /// The composer's page fetch in flight; a newer request aborts it.
+    pub(super) fetch: Option<tokio::task::JoinHandle<()>>,
+}
+
 /// What a stored setting means for this session: whether previews are off, and
 /// whether the phone has yet to be asked. An unreadable archive keeps them off
 /// without asking, since no answer could be kept.
@@ -29,8 +42,8 @@ pub(super) fn link_previews_at_start(stored: crate::archive::Result<Option<bool>
 impl Worker {
     /// Reads the phone's setting once, for an account that has not stored it.
     pub(super) fn recover_link_previews(&mut self) {
-        if !self.link_previews_unknown
-            || self.link_previews_reading
+        if !self.link_previews.unknown
+            || self.link_previews.reading
             || !matches!(self.status, LinkStatus::Connected)
         {
             return;
@@ -38,10 +51,10 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.link_previews_reading = true;
+        self.link_previews.reading = true;
         log::info!("reading the link preview setting from the phone");
         let sender = self.wa_sender.clone();
-        let generation = self.privacy_generation;
+        let generation = self.privacy.generation;
         tokio::spawn(async move {
             use whatsapp_rust::WAPatchName;
             let complete = match client
@@ -71,24 +84,24 @@ impl Worker {
     /// one leaves previews off until the next connection asks again.
     pub(super) fn link_previews_read(&mut self, generation: u64, complete: bool) {
         // A task from an unlinked device says nothing about the next account.
-        if generation != self.privacy_generation {
+        if generation != self.privacy.generation {
             return;
         }
-        self.link_previews_reading = false;
+        self.link_previews.reading = false;
         if !complete {
             log::warn!(
                 "link preview setting not read yet; previews stay off until the next connection"
             );
             return;
         }
-        if !self.link_previews_unknown {
+        if !self.link_previews.unknown {
             return;
         }
         // Dated at the epoch, so any change the phone really made wins.
         match self.archive.set_link_previews_disabled_at(false, 0) {
             Ok(disabled) => {
-                self.link_previews_unknown = false;
-                self.link_previews_disabled = disabled;
+                self.link_previews.unknown = false;
+                self.link_previews.disabled = disabled;
                 self.emit(Event::LinkPreviewsDisabled(disabled));
             }
             Err(error) => log::warn!("could not store the link preview setting: {error}"),
@@ -102,9 +115,9 @@ mod tests {
     use super::*;
 
     fn unknown(worker: &mut Worker) {
-        worker.link_previews_disabled = true;
-        worker.link_previews_unknown = true;
-        worker.link_previews_reading = true;
+        worker.link_previews.disabled = true;
+        worker.link_previews.unknown = true;
+        worker.link_previews.reading = true;
     }
 
     async fn phone_says(worker: &mut Worker, disabled: bool, at: i64) {
@@ -141,7 +154,7 @@ mod tests {
                 url: "https://example.com/a".into(),
             })
             .await;
-        assert!(worker.preview_fetch.is_none());
+        assert!(worker.link_previews.fetch.is_none());
         assert!(matches!(
             events.try_recv().unwrap(),
             Event::LinkPreview { preview: None, .. }
@@ -149,8 +162,8 @@ mod tests {
 
         // An unfinished snapshot proves nothing and is asked again.
         worker.link_previews_read(0, false);
-        assert!(worker.link_previews_disabled && worker.link_previews_unknown);
-        assert!(!worker.link_previews_reading);
+        assert!(worker.link_previews.disabled && worker.link_previews.unknown);
+        assert!(!worker.link_previews.reading);
         assert_eq!(worker.archive.link_previews_disabled().unwrap(), None);
     }
 
@@ -159,7 +172,7 @@ mod tests {
         let (mut worker, events, _inbox, _wa) = worker();
         unknown(&mut worker);
         worker.link_previews_read(0, true);
-        assert!(!worker.link_previews_disabled && !worker.link_previews_unknown);
+        assert!(!worker.link_previews.disabled && !worker.link_previews.unknown);
         assert_eq!(
             worker.archive.link_previews_disabled().unwrap(),
             Some(false)
@@ -176,9 +189,9 @@ mod tests {
         let (mut worker, _events, _inbox, _wa) = worker();
         unknown(&mut worker);
         phone_says(&mut worker, true, 200).await;
-        assert!(!worker.link_previews_unknown);
+        assert!(!worker.link_previews.unknown);
         worker.link_previews_read(0, true);
-        assert!(worker.link_previews_disabled);
+        assert!(worker.link_previews.disabled);
         assert_eq!(worker.archive.link_previews_disabled().unwrap(), Some(true));
     }
 
@@ -188,7 +201,7 @@ mod tests {
         unknown(&mut worker);
         worker.link_previews_read(0, true);
         phone_says(&mut worker, true, 200).await;
-        assert!(worker.link_previews_disabled);
+        assert!(worker.link_previews.disabled);
         assert_eq!(worker.archive.link_previews_disabled().unwrap(), Some(true));
     }
 
@@ -200,7 +213,7 @@ mod tests {
             .set_link_previews_disabled_at(false, 100)
             .unwrap();
         worker.on_logged_out().await;
-        assert!(worker.link_previews_disabled && worker.link_previews_unknown);
+        assert!(worker.link_previews.disabled && worker.link_previews.unknown);
         assert_eq!(worker.archive.link_previews_disabled().unwrap(), None);
         assert!(
             events
@@ -213,11 +226,11 @@ mod tests {
     fn a_snapshot_from_an_unlinked_device_decides_nothing() {
         let (mut worker, _events, _inbox, _wa) = worker();
         unknown(&mut worker);
-        worker.privacy_generation = 1;
+        worker.privacy.generation = 1;
         worker.link_previews_read(0, true);
-        assert!(worker.link_previews_disabled && worker.link_previews_unknown);
+        assert!(worker.link_previews.disabled && worker.link_previews.unknown);
         // The next account's own read is still running.
-        assert!(worker.link_previews_reading);
+        assert!(worker.link_previews.reading);
         assert_eq!(worker.archive.link_previews_disabled().unwrap(), None);
     }
 }

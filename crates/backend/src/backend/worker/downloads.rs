@@ -29,7 +29,7 @@ impl Worker {
             && self.cleaned_download_folders.insert(folder.clone())
         {
             discard_attachment_staging(folder);
-            download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
+            download_folders::discard_staging(folder, &self.dirs.id, self.own.pn.as_deref());
         }
         self.download_folder = folder;
     }
@@ -91,7 +91,7 @@ impl Worker {
         card: Option<usize>,
         path: &Path,
     ) {
-        if !self.privacy_ready
+        if !self.privacy.ready
             || !matches!(path.try_exists(), Ok(false))
             || !matches!(
                 self.archive.message(chat, id),
@@ -189,7 +189,7 @@ impl Worker {
                 })
                 .unwrap_or_else(|| self.chat_name(&chat, None));
             let account =
-                download_folders::account_folder(root, &self.dirs.id, self.me_pn.as_deref());
+                download_folders::account_folder(root, &self.dirs.id, self.own.pn.as_deref());
             let folder = download_folders::chat_folder(&self.archive, &account, &chat, &name);
             if download_folders::create_folder(root, &folder).is_ok() {
                 return folder;
@@ -216,8 +216,8 @@ impl Worker {
             // A click while only the picker is fetching it: the picker's
             // download skips the re-upload, so remember to ask if it fails.
             let key = (chat, id);
-            if card.is_none() && self.sticker_downloads.contains(&key) {
-                self.sticker_clicked.insert(key);
+            if card.is_none() && self.picker.downloads.contains(&key) {
+                self.picker.clicked.insert(key);
             }
             return;
         }
@@ -343,7 +343,7 @@ impl Worker {
         // A sticker only the picker wanted is not worth a re-upload request:
         // the picker fetches in the background, and each request counts
         // toward the server's rate limit (#405). A click on its bubble asks.
-        let reupload = !self.sticker_downloads.contains(&(chat.clone(), id.clone()));
+        let reupload = !self.picker.downloads.contains(&(chat.clone(), id.clone()));
         let jid = Self::jid_of(&chat);
         let row = self.archive.message(&chat, &id).ok().flatten();
         let is_from_me = row.as_ref().is_some_and(|row| row.from_me);
@@ -618,27 +618,27 @@ impl Worker {
     ) {
         self.downloads.remove(&(chat.clone(), id.clone(), card));
         let key = (chat.clone(), id.clone());
-        let for_picker = self.sticker_downloads.remove(&key);
-        let clicked = self.sticker_clicked.remove(&key);
-        let retried = self.sticker_retried.remove(&key);
+        let for_picker = self.picker.downloads.remove(&key);
+        let clicked = self.picker.clicked.remove(&key);
+        let retried = self.picker.retried.remove(&key);
         if for_picker && let Err(error) = &result {
             if sticker_pace::rate_limited(error) {
                 log::warn!("sticker downloads paused: the server asked to slow down");
-                self.sticker_pace.limited(Instant::now());
-                self.sticker_resume = true;
+                self.picker.pace.limited(Instant::now());
+                self.picker.resume = true;
                 if clicked {
                     // Still wanted when the picker asks again after the pause.
-                    self.sticker_clicked.insert(key);
+                    self.picker.clicked.insert(key);
                 }
             } else if clicked {
                 // Asked for in its chat meanwhile: try again as that click,
                 // which may ask the phone to re-upload it.
-                self.sticker_retried.insert(key);
+                self.picker.retried.insert(key);
                 self.download(chat, id);
                 self.fetch_missing_stickers();
                 return;
             } else {
-                self.sticker_download_failed.insert(key);
+                self.picker.downloads_failed.insert(key);
             }
         }
         let transferred = result.is_ok();
@@ -652,7 +652,8 @@ impl Worker {
         if for_picker && transferred && result.is_err() {
             // A local write failure must not schedule a phone retry or another
             // automatic transfer of a file which has already arrived.
-            self.sticker_download_failed
+            self.picker
+                .downloads_failed
                 .insert((chat.clone(), id.clone()));
         }
         let result = result.map_err(|error| failure_text(self.locale, &error));

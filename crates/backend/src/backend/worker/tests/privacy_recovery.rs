@@ -3,9 +3,9 @@
 use super::*;
 
 fn unconfirmed(worker: &mut Worker) {
-    worker.privacy_ready = false;
-    worker.privacy_confirmed = false;
-    worker.privacy_reveal_at = Some(Instant::now() + PRIVACY_GRACE);
+    worker.privacy.ready = false;
+    worker.privacy.confirmed = false;
+    worker.privacy.reveal_at = Some(Instant::now() + PRIVACY_GRACE);
 }
 
 #[test]
@@ -18,8 +18,8 @@ fn privacy_recovery_hides_content_until_a_successful_replay() {
     assert!(events.try_recv().is_err());
     worker.archive.set_locked_at(PEER, true, 100).unwrap();
     worker.preferences_recovered(0, true, true);
-    assert!(worker.privacy_ready);
-    assert!(worker.privacy_confirmed);
+    assert!(worker.privacy.ready);
+    assert!(worker.privacy.confirmed);
     assert_eq!(
         worker
             .archive
@@ -58,7 +58,7 @@ fn a_call_withheld_during_privacy_recovery_rings_once_the_locks_are_known() {
     assert!(events.try_recv().is_err(), "the call waits for the locks");
     // Recovery completes and re-sends it, so a call that arrived mid-recovery still rings.
     worker.preferences_recovered(0, true, true);
-    assert!(worker.privacy_ready);
+    assert!(worker.privacy.ready);
     assert!(
         events
             .try_iter()
@@ -251,9 +251,9 @@ fn failed_privacy_recovery_shows_known_state_and_keeps_retrying() {
     worker.archive.ensure_chat(PEER, "Fixture").unwrap();
     worker.archive.set_locked_at(PEER, true, 100).unwrap();
     worker.preferences_recovered(0, false, false);
-    assert!(worker.privacy_ready);
-    assert!(!worker.privacy_confirmed);
-    assert!(worker.privacy_retry > Instant::now());
+    assert!(worker.privacy.ready);
+    assert!(!worker.privacy.confirmed);
+    assert!(worker.privacy.retry > Instant::now());
     assert!(
         worker
             .archive
@@ -284,7 +284,7 @@ fn failed_privacy_recovery_shows_known_state_and_keeps_retrying() {
     );
     // A second failure warns no further.
     worker.preferences_recovered(0, false, false);
-    assert_eq!(worker.privacy_attempts, 2);
+    assert_eq!(worker.privacy.attempts, 2);
 }
 
 #[test]
@@ -292,8 +292,8 @@ fn partial_settings_recovery_confirms_locks_but_retries_next_start() {
     let (mut worker, _events, _, _) = receipt_tests::worker();
     unconfirmed(&mut worker);
     worker.preferences_recovered(0, true, false);
-    assert!(worker.privacy_ready);
-    assert!(worker.privacy_confirmed);
+    assert!(worker.privacy.ready);
+    assert!(worker.privacy.confirmed);
     assert!(
         worker
             .archive
@@ -308,12 +308,12 @@ fn unconfirmed_privacy_shows_content_after_the_grace_period() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     unconfirmed(&mut worker);
     worker.reveal_unconfirmed_after_grace();
-    assert!(!worker.privacy_ready);
+    assert!(!worker.privacy.ready);
     assert!(events.try_recv().is_err());
-    worker.privacy_reveal_at = Some(Instant::now());
+    worker.privacy.reveal_at = Some(Instant::now());
     worker.reveal_unconfirmed_after_grace();
-    assert!(worker.privacy_ready);
-    assert!(worker.privacy_reveal_at.is_none());
+    assert!(worker.privacy.ready);
+    assert!(worker.privacy.reveal_at.is_none());
     assert!(
         events
             .try_iter()
@@ -333,11 +333,11 @@ fn privacy_recovery_backs_off() {
 fn stale_privacy_recovery_cannot_expose_a_different_linked_account() {
     let (mut worker, events, _, _) = receipt_tests::worker();
     unconfirmed(&mut worker);
-    worker.privacy_recovering = true;
-    worker.privacy_generation = 1;
+    worker.privacy.recovering = true;
+    worker.privacy.generation = 1;
     worker.preferences_recovered(0, true, true);
-    assert!(!worker.privacy_ready);
-    assert!(worker.privacy_recovering);
+    assert!(!worker.privacy.ready);
+    assert!(worker.privacy.recovering);
     assert!(events.try_recv().is_err());
     assert!(
         worker

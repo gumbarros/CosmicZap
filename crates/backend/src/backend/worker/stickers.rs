@@ -10,6 +10,18 @@ use crate::backend::{PreparedSticker, StickerPick};
 use sha2::Digest;
 use whatsapp_rust::schemas;
 
+/// The order stickers are filed and sent in.
+#[derive(Default)]
+pub(super) struct StickerSends {
+    /// Stickers keep their own line, so one never waits behind a video.
+    pub(super) turns: HashMap<ChatId, oneshot::Receiver<()>>,
+    /// Per chat, resolved once the sticker picked last is in the chat, so
+    /// bubbles show in click order even when a later one is read sooner.
+    pub(super) filings: HashMap<ChatId, oneshot::Receiver<()>>,
+    /// Stickers shown in a chat but not handed to the send yet, by message id.
+    pub(super) uploads: HashMap<String, ChatId>,
+}
+
 /// The hex content hash for a WhatsApp `filehash`. WhatsApp writes standard
 /// padded base64, but an unpadded or URL-safe digest names the same file.
 pub(super) fn hash_of_filehash(filehash: &str) -> Option<String> {
@@ -369,7 +381,7 @@ impl Worker {
             Err(error) => log::warn!("could not list stickers: {error}"),
         }
         list.sort_by_key(|(when, _, _)| std::cmp::Reverse(*when));
-        self.recent_hashes = list
+        self.picker.recent_hashes = list
             .iter()
             .map(|(_, path, hash)| (path.clone(), hash.clone()))
             .collect();
@@ -383,7 +395,7 @@ impl Worker {
                 .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned())),
         );
         // Lock state is unreliable until the authenticated replay completes.
-        let received: Vec<PathBuf> = if !self.privacy_ready {
+        let received: Vec<PathBuf> = if !self.privacy.ready {
             Vec::new()
         } else {
             // ponytail: a fixed 4x headroom for duplicates and exclusions; page
@@ -427,13 +439,14 @@ impl Worker {
                 continue;
             };
             let stamp = (metadata.len(), metadata.modified().ok());
-            let emojis = match self.emoji_cache.get(path) {
+            let emojis = match self.picker.emoji_cache.get(path) {
                 Some((seen, emojis)) if *seen == stamp => emojis.clone(),
                 _ => {
                     let emojis = std::fs::read(path)
                         .map(|bytes| crate::sticker_meta::emojis(&bytes))
                         .unwrap_or_default();
-                    self.emoji_cache
+                    self.picker
+                        .emoji_cache
                         .insert(path.clone(), (stamp, emojis.clone()));
                     emojis
                 }
@@ -447,7 +460,7 @@ impl Worker {
 
     /// Takes a sticker out of Recent here and on the phone.
     pub(super) fn remove_recent_sticker(&mut self, path: &Path) {
-        let Some(hash) = self.recent_hashes.get(path).cloned() else {
+        let Some(hash) = self.picker.recent_hashes.get(path).cloned() else {
             return;
         };
         let now = crate::util::now();
@@ -530,8 +543,8 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        if self.favorites_pushing {
-            self.favorites_again = true;
+        if self.favorites.pushing {
+            self.favorites.again = true;
             return;
         }
         let dir = self.dirs.saved_sticker_dir();
@@ -584,7 +597,7 @@ impl Worker {
                 }
             })
             .collect();
-        self.favorites_pushing = true;
+        self.favorites.pushing = true;
         let commands = self.commands.clone();
         tokio::spawn(async move {
             for push in pushes {
@@ -643,8 +656,8 @@ impl Worker {
 
     /// The push task finished; start another if changes arrived meanwhile.
     pub(super) fn favorites_pushed(&mut self) {
-        self.favorites_pushing = false;
-        if std::mem::take(&mut self.favorites_again) {
+        self.favorites.pushing = false;
+        if std::mem::take(&mut self.favorites.again) {
             self.push_favorites();
         }
     }
@@ -705,7 +718,7 @@ impl Worker {
         // every one of them here at once.
         let saved = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
         if !saved.exists() && !self.copy_local_favorite(&hash) {
-            self.sticker_pace.push(hash);
+            self.picker.pace.push(hash);
             self.pump_favorite_stickers();
         }
     }
@@ -715,7 +728,9 @@ impl Worker {
     fn fetch_favorite(&mut self, hash: String) {
         let dir = self.dirs.saved_sticker_dir();
         let path = dir.join(format!("{hash}.webp"));
-        if path.exists() || self.favorite_fetches.contains(&hash) || self.copy_local_favorite(&hash)
+        if path.exists()
+            || self.favorites.fetches.contains(&hash)
+            || self.copy_local_favorite(&hash)
         {
             return;
         }
@@ -739,14 +754,14 @@ impl Worker {
             })
             .collect();
         if candidates.is_empty() {
-            self.sticker_pace.tally().unknown += 1;
+            self.picker.pace.tally().unknown += 1;
             return;
         }
         let Some(client) = self.client.clone() else {
             log::info!("a favorite sticker will be fetched once connected");
             return;
         };
-        self.favorite_fetches.insert(hash.clone());
+        self.favorites.fetches.insert(hash.clone());
         let commands = self.commands.clone();
         tokio::spawn(async move {
             let mut result = Err("no download references".to_owned());
@@ -846,19 +861,20 @@ impl Worker {
             );
         }
         for hash in missing {
-            self.sticker_pace.push(hash);
+            self.picker.pace.push(hash);
         }
         self.pump_favorite_stickers();
     }
 
     /// Starts the next favorites in line, unless the server asked to wait.
     pub(super) fn pump_favorite_stickers(&mut self) {
-        if self.client.is_none() || self.sticker_pace.is_empty() {
+        if self.client.is_none() || self.picker.pace.is_empty() {
             return;
         }
         for hash in self
-            .sticker_pace
-            .take(Instant::now(), self.favorite_fetches.len())
+            .picker
+            .pace
+            .take(Instant::now(), self.favorites.fetches.len())
         {
             self.fetch_favorite(hash);
         }
@@ -866,7 +882,7 @@ impl Worker {
     }
 
     fn log_favorites_settled(&mut self) {
-        if let Some(tally) = self.sticker_pace.finished(self.favorite_fetches.len()) {
+        if let Some(tally) = self.picker.pace.finished(self.favorites.fetches.len()) {
             log::info!(
                 "favorite stickers settled: {} fetched, {} no longer on WhatsApp's servers \
                  (asking again in a week), {} without download references",
@@ -893,13 +909,13 @@ impl Worker {
 
     /// Keeps a fetched favorite only when it is the sticker the phone named.
     pub(super) fn favorite_fetched(&mut self, hash: &str, result: Result<PathBuf, String>) {
-        self.favorite_fetches.remove(hash);
+        self.favorites.fetches.remove(hash);
         match result {
             Ok(path) => {
                 let matches = std::fs::read(&path)
                     .is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash);
                 if matches {
-                    self.sticker_pace.tally().fetched += 1;
+                    self.picker.pace.tally().fetched += 1;
                 } else {
                     log::warn!("a favorite sticker did not match its hash");
                     let _ = std::fs::remove_file(&path);
@@ -908,12 +924,12 @@ impl Worker {
             }
             Err(error) if super::sticker_pace::rate_limited(&error) => {
                 log::warn!("favorite sticker downloads paused: the server asked to slow down");
-                self.sticker_pace.limited(Instant::now());
-                self.sticker_pace.push(hash.to_owned());
+                self.picker.pace.limited(Instant::now());
+                self.picker.pace.push(hash.to_owned());
             }
             // Gone from the servers: rest a week rather than ask each time.
             Err(error) if super::sticker_pace::gone(&error) => {
-                self.sticker_pace.tally().gone += 1;
+                self.picker.pace.tally().gone += 1;
                 let _ = self.archive.set_meta(
                     &format!("favorite_sticker_gone:{hash}"),
                     &crate::util::now().to_string(),
@@ -933,8 +949,8 @@ impl Worker {
     /// and incremental syncs never repeat them. Rebuilds the collection
     /// holding them once, so they replay.
     pub(super) fn recover_favorites(&mut self) {
-        if self.favorites_recovered
-            || self.favorites_recovering
+        if self.favorites.recovered
+            || self.favorites.recovering
             || !matches!(self.status, LinkStatus::Connected)
         {
             return;
@@ -942,7 +958,7 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.favorites_recovering = true;
+        self.favorites.recovering = true;
         log::info!("reading favorite stickers and chat settings from the phone");
         let commands = self.commands.clone();
         tokio::spawn(async move {
@@ -969,14 +985,14 @@ impl Worker {
     /// The one-time favorites replay finished, or waits for the next
     /// connection.
     pub(super) fn favorites_recovered(&mut self, complete: bool) {
-        self.favorites_recovering = false;
+        self.favorites.recovering = false;
         if !complete {
             log::warn!(
                 "favorite stickers and chat settings from the phone not read yet; retrying on the next connection"
             );
             return;
         }
-        self.favorites_recovered = true;
+        self.favorites.recovered = true;
         for key in [FAVORITES_RECOVERED, UNARCHIVE_SETTING_RECOVERED] {
             if let Err(error) = self.archive.set_meta(key, "complete") {
                 log::warn!("could not record the chat settings replay: {error}");
@@ -1129,7 +1145,7 @@ impl Worker {
         else {
             return;
         };
-        let publisher = self.me_name.clone().unwrap_or_default();
+        let publisher = self.own.name.clone().unwrap_or_default();
         let commands = self.commands.clone();
         let media = self.dirs.media_cache_dir();
         let me = self.me();
@@ -1252,7 +1268,11 @@ impl Worker {
         let file = media_path(&self.dirs.media_cache_dir(), &chat, &id, "image/webp", None);
         // Its place in line and its time are the click's, so stickers show
         // and go out in the order they were picked.
-        let (previous, turn) = take_turn(&mut self.sticker_turns, self.privacy_generation, &chat);
+        let (previous, turn) = take_turn(
+            &mut self.sticker_sends.turns,
+            self.privacy.generation,
+            &chat,
+        );
         let pick = Box::new(StickerPick {
             chat,
             id,
@@ -1261,7 +1281,7 @@ impl Worker {
             turn,
             previous,
         });
-        let (filed_before, filed) = join_line(&mut self.sticker_filings, &pick.chat);
+        let (filed_before, filed) = join_line(&mut self.sticker_sends.filings, &pick.chat);
         let commands = self.commands.clone();
         tokio::spawn(async move {
             let sticker = prepare_in_order(path, file, filed_before).await;
@@ -1286,7 +1306,7 @@ impl Worker {
             previous,
         } = pick;
         // Picked before a sign-out: dropping the turn lets the next one go.
-        if turn.generation != self.privacy_generation {
+        if turn.generation != self.privacy.generation {
             if let Ok(sticker) = &sticker {
                 let _ = std::fs::remove_file(&sticker.file);
             }
@@ -1310,7 +1330,8 @@ impl Worker {
                 return self.refuse_sticker(&error, turn, previous);
             }
         };
-        self.sticker_uploads
+        self.sticker_sends
+            .uploads
             .insert(row.id.clone(), row.chat.clone());
         let bytes = sticker.bytes;
         let commands = self.commands.clone();
@@ -1346,10 +1367,10 @@ impl Worker {
         turn: &SendTurn,
         error: &str,
     ) {
-        if turn.generation != self.privacy_generation {
+        if turn.generation != self.privacy.generation {
             return;
         }
-        self.sticker_uploads.remove(id);
+        self.sticker_sends.uploads.remove(id);
         // Its chat may have moved to its phone number while it uploaded.
         let chat = self.canonical_str(chat);
         self.settle_unsent(&chat, id);
@@ -1362,7 +1383,7 @@ impl Worker {
     /// Marks the stickers still uploading as not sent. CosmicZap is quitting,
     /// and nothing sends them after it starts again.
     pub(super) fn settle_sticker_uploads(&mut self) {
-        for (id, chat) in std::mem::take(&mut self.sticker_uploads) {
+        for (id, chat) in std::mem::take(&mut self.sticker_sends.uploads) {
             let chat = self.canonical_str(&chat);
             self.settle_unsent(&chat, &id);
         }
@@ -1533,8 +1554,8 @@ mod tests {
         previous: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> StickerPick {
         let (_, turn) = take_turn(
-            &mut worker.sticker_turns,
-            worker.privacy_generation,
+            &mut worker.sticker_sends.turns,
+            worker.privacy.generation,
             &CHAT.into(),
         );
         StickerPick {
@@ -1599,7 +1620,7 @@ mod tests {
             .await;
         worker
             .handle_command(Command::MessageDeletedForMe {
-                generation: worker.privacy_generation,
+                generation: worker.privacy.generation,
                 chat: CHAT.into(),
                 id: "sticker".into(),
                 outcome: MessageRemovalOutcome::Accepted,
@@ -1689,7 +1710,7 @@ mod tests {
         let (mut worker, _root, _events, _commands) = sticker_worker();
         let (a_done, a) = tokio::sync::oneshot::channel::<()>();
         let b = pick(&mut worker, Some(a));
-        let mut c_waits = worker.sticker_turns.remove(CHAT).expect("line");
+        let mut c_waits = worker.sticker_sends.turns.remove(CHAT).expect("line");
 
         worker.sticker_filed(b, Err("unreadable".into()));
         tokio::task::yield_now().await;
@@ -1730,7 +1751,7 @@ mod tests {
         let (mut worker, _root, events, _commands) = sticker_worker();
         let (row, message) = filed_sticker(&mut worker);
         // What an Uncertain answer leaves: the deletion queued, unconfirmed.
-        let account = worker.me_pn.clone().expect("account");
+        let account = worker.own.pn.clone().expect("account");
         worker
             .archive
             .queue_message_removal(&account, CHAT, "sticker")
@@ -1815,7 +1836,7 @@ mod tests {
     async fn an_upload_failing_after_a_sign_out_says_nothing() {
         let (mut worker, _root, events, _commands) = sticker_worker();
         let turn = pick(&mut worker, None).turn;
-        worker.privacy_generation += 1;
+        worker.privacy.generation += 1;
         events.try_iter().for_each(drop);
 
         worker
@@ -1861,7 +1882,10 @@ mod tests {
     fn a_sticker_still_uploading_when_cosmiczap_quits_is_marked_failed() {
         let (mut worker, _root, _events, _commands) = sticker_worker();
         filed_sticker(&mut worker);
-        worker.sticker_uploads.insert("sticker".into(), CHAT.into());
+        worker
+            .sticker_sends
+            .uploads
+            .insert("sticker".into(), CHAT.into());
         worker.settle_sticker_uploads();
         assert_eq!(status(&worker), Some(Delivery::Failed));
     }
@@ -1871,13 +1895,13 @@ mod tests {
         let (mut worker, _root, _events, _commands) = sticker_worker();
         let lid: ChatId = "99@lid".into();
         let (_, _file) = worker.send_turn(&lid);
-        let (_, _sticker) = take_turn(&mut worker.sticker_turns, 0, &lid);
-        let (_, _filed) = join_line(&mut worker.sticker_filings, &lid);
+        let (_, _sticker) = take_turn(&mut worker.sticker_sends.turns, 0, &lid);
+        let (_, _filed) = join_line(&mut worker.sticker_sends.filings, &lid);
         worker.learn_lid("99", CHAT.trim_end_matches("@s.whatsapp.net"));
         for line in [
             &worker.send_turns,
-            &worker.sticker_turns,
-            &worker.sticker_filings,
+            &worker.sticker_sends.turns,
+            &worker.sticker_sends.filings,
         ] {
             assert!(line.contains_key(CHAT) && !line.contains_key(&lid));
         }
@@ -2011,7 +2035,7 @@ mod tests {
     #[tokio::test]
     async fn the_recent_shelf_updates_once_its_batch_of_fetches_is_in() {
         let (mut worker, _root, events, _commands) = sticker_worker();
-        worker.sticker_fetches = ["first", "second"].map(str::to_owned).into();
+        worker.picker.fetches = ["first", "second"].map(str::to_owned).into();
         let listed = |events: &std::sync::mpsc::Receiver<Event>| {
             events
                 .try_iter()
@@ -2044,7 +2068,7 @@ mod tests {
     async fn the_shelves_update_once_their_batch_of_downloads_is_in() {
         let (mut worker, _root, events, _commands) = sticker_worker();
         let chat = "a@s.whatsapp.net".to_owned();
-        worker.sticker_downloads = [(chat.clone(), "1".into()), (chat.clone(), "2".into())].into();
+        worker.picker.downloads = [(chat.clone(), "1".into()), (chat.clone(), "2".into())].into();
         let listed = |events: &std::sync::mpsc::Receiver<Event>| {
             events
                 .try_iter()
@@ -2224,7 +2248,7 @@ mod tests {
         }
         worker.fetch_missing_stickers();
         assert_eq!(
-            worker.sticker_downloads.len(),
+            worker.picker.downloads.len(),
             super::super::sticker_pace::IN_FLIGHT
         );
     }
@@ -2236,7 +2260,7 @@ mod tests {
         for (index, id) in ["s1", "s2", "s3"].iter().enumerate() {
             sent_sticker_without_file(&worker, &chat, id, index as i64);
         }
-        worker.sticker_downloads = [(chat.clone(), "s3".to_owned())].into();
+        worker.picker.downloads = [(chat.clone(), "s3".to_owned())].into();
         worker
             .handle_command(Command::Downloaded {
                 card: None,
@@ -2247,13 +2271,13 @@ mod tests {
                 ),
             })
             .await;
-        assert!(!worker.sticker_pace.open(Instant::now()));
+        assert!(!worker.picker.pace.open(Instant::now()));
         assert!(
-            worker.sticker_downloads.is_empty(),
+            worker.picker.downloads.is_empty(),
             "none start while paused"
         );
         assert!(
-            worker.sticker_download_failed.is_empty(),
+            worker.picker.downloads_failed.is_empty(),
             "a rate-limited sticker is asked for again later"
         );
     }
@@ -2266,7 +2290,7 @@ mod tests {
         for (at, id) in [(30, "s1"), (20, "s2"), (10, "s3")] {
             sent_sticker_without_file(&worker, &chat, id, at);
         }
-        worker.sticker_downloads = [(chat.clone(), "s1".to_owned())].into();
+        worker.picker.downloads = [(chat.clone(), "s1".to_owned())].into();
         worker
             .handle_command(Command::Downloaded {
                 card: None,
@@ -2277,11 +2301,13 @@ mod tests {
             .await;
         assert!(
             worker
-                .sticker_download_failed
+                .picker
+                .downloads_failed
                 .contains(&(chat.clone(), "s1".to_owned()))
         );
         let started: HashSet<_> = worker
-            .sticker_downloads
+            .picker
+            .downloads
             .iter()
             .map(|(_, id)| id.as_str())
             .collect();
@@ -2295,7 +2321,7 @@ mod tests {
         for (at, id) in [(30, "s1"), (20, "s2"), (10, "s3")] {
             sent_sticker_without_file(&worker, &chat, id, at);
         }
-        worker.sticker_downloads = [(chat.clone(), "s1".to_owned())].into();
+        worker.picker.downloads = [(chat.clone(), "s1".to_owned())].into();
         worker
             .handle_command(Command::Downloaded {
                 card: None,
@@ -2306,18 +2332,18 @@ mod tests {
                 ),
             })
             .await;
-        assert!(worker.sticker_resume, "the rest waits for the pause");
+        assert!(worker.picker.resume, "the rest waits for the pause");
         worker.resume_sticker_fetches();
         assert!(
-            worker.sticker_downloads.is_empty(),
+            worker.picker.downloads.is_empty(),
             "nothing starts while paused"
         );
         // The pause is over.
-        worker.sticker_pace = Default::default();
+        worker.picker.pace = Default::default();
         worker.resume_sticker_fetches();
-        assert!(!worker.sticker_resume);
+        assert!(!worker.picker.resume);
         assert_eq!(
-            worker.sticker_downloads.len(),
+            worker.picker.downloads.len(),
             super::super::sticker_pace::IN_FLIGHT
         );
     }
@@ -2332,19 +2358,20 @@ mod tests {
             let id = format!("s{index}");
             sent_sticker_without_file(&worker, &chat, &id, 1000 - index as i64);
             if index < failed {
-                worker.sticker_download_failed.insert((chat.clone(), id));
+                worker.picker.downloads_failed.insert((chat.clone(), id));
             }
         }
         worker.fetch_missing_stickers();
         assert_eq!(
-            worker.sticker_downloads.len(),
+            worker.picker.downloads.len(),
             super::super::sticker_pace::IN_FLIGHT
         );
         assert!(
             worker
-                .sticker_downloads
+                .picker
+                .downloads
                 .iter()
-                .all(|key| !worker.sticker_download_failed.contains(key))
+                .all(|key| !worker.picker.downloads_failed.contains(key))
         );
     }
 
@@ -2372,7 +2399,7 @@ mod tests {
         }
         worker.fetch_missing_stickers();
         assert_eq!(
-            worker.sticker_fetches.len() + worker.sticker_downloads.len(),
+            worker.picker.fetches.len() + worker.picker.downloads.len(),
             super::super::sticker_pace::IN_FLIGHT
         );
     }
@@ -2387,7 +2414,7 @@ mod tests {
         sent_sticker_without_file(&worker, &chat, "s1", 1);
         worker.fetch_missing_stickers();
         let key = (chat.clone(), "s1".to_owned());
-        assert!(worker.sticker_downloads.contains(&key));
+        assert!(worker.picker.downloads.contains(&key));
         worker
             .handle_command(Command::Download {
                 manual: true,
@@ -2411,10 +2438,10 @@ mod tests {
             "it downloads again"
         );
         assert!(
-            !worker.sticker_downloads.contains(&key),
+            !worker.picker.downloads.contains(&key),
             "as the click, so it may ask for a re-upload"
         );
-        assert!(!worker.sticker_download_failed.contains(&key));
+        assert!(!worker.picker.downloads_failed.contains(&key));
     }
 
     /// A clicked sticker that arrives on its second try refreshes the
@@ -2474,7 +2501,7 @@ mod tests {
         worker.fetch_missing_stickers();
         let mut refreshed = Vec::new();
         let mut arrivals = 0;
-        while let Some((chat, id)) = worker.sticker_downloads.iter().next().cloned() {
+        while let Some((chat, id)) = worker.picker.downloads.iter().next().cloned() {
             let file = root.path().join(format!("{id}.webp"));
             std::fs::write(&file, b"webp").unwrap();
             events.try_iter().for_each(drop);
@@ -2506,10 +2533,11 @@ mod tests {
     async fn logging_out_forgets_the_chat_stickers_that_failed() {
         let (mut worker, _root, _events, _commands) = sticker_worker();
         worker
-            .sticker_download_failed
+            .picker
+            .downloads_failed
             .insert(("a@s.whatsapp.net".to_owned(), "s1".to_owned()));
         worker.on_logged_out().await;
-        assert!(worker.sticker_download_failed.is_empty());
+        assert!(worker.picker.downloads_failed.is_empty());
     }
 
     /// Archives a sticker someone sent in `chat`, with its file on disk.
@@ -2599,7 +2627,7 @@ mod tests {
             10,
             &sticker_bytes("duck"),
         );
-        worker.privacy_ready = false;
+        worker.privacy.ready = false;
         worker.emit_stickers();
         assert_eq!(received_listed(&events), Some(Vec::new()));
 
@@ -2698,15 +2726,15 @@ mod tests {
             &hashes[0],
             Err("Download media not found/expired with status: 410".to_owned()),
         );
-        worker.sticker_pace = Default::default();
+        worker.picker.pace = Default::default();
         worker.fetch_missing_favorites();
-        let queued = worker.sticker_pace.take(Instant::now(), 0);
+        let queued = worker.picker.pace.take(Instant::now(), 0);
         assert_eq!(queued.len(), 2, "two at a time");
         assert!(!queued.contains(&hashes[0]), "the gone one rests");
-        let rest = worker.sticker_pace.take(Instant::now(), 0);
-        let rest2 = worker.sticker_pace.take(Instant::now(), 0);
+        let rest = worker.picker.pace.take(Instant::now(), 0);
+        let rest2 = worker.picker.pace.take(Instant::now(), 0);
         assert_eq!(queued.len() + rest.len() + rest2.len(), 4);
-        assert!(worker.sticker_pace.is_empty());
+        assert!(worker.picker.pace.is_empty());
     }
 
     /// The phone's clock need not agree with this computer's. A change the

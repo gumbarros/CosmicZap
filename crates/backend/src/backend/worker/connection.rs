@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// What a device being linked shows: the QR code, or the number and its code.
+#[derive(Default)]
+pub(super) struct Pairing {
+    pub(super) phone: Option<String>,
+    pub(super) code: Option<String>,
+    pub(super) qr: Option<String>,
+}
+
 impl Worker {
     /// Applies the proxy setting.
     pub(super) async fn set_proxy(&mut self, setting: String) {
@@ -75,9 +83,9 @@ impl Worker {
 
     pub(super) fn unlinked(&self) -> LinkStatus {
         LinkStatus::Unlinked {
-            qr: self.qr.clone(),
-            pair_code: self.pair_code.clone(),
-            pairing_phone: self.pairing_phone.clone(),
+            qr: self.pairing.qr.clone(),
+            pair_code: self.pairing.code.clone(),
+            pairing_phone: self.pairing.phone.clone(),
         }
     }
 
@@ -180,7 +188,7 @@ impl Worker {
             .with_device_props(linked_device())
             .with_event_handler(UiEvents {
                 sender,
-                generation: self.privacy_generation,
+                generation: self.privacy.generation,
                 session: self.account_session,
             })
             .build()
@@ -213,26 +221,26 @@ impl Worker {
     pub(super) async fn on_logged_out(&mut self) {
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
-        self.privacy_generation = self.privacy_generation.wrapping_add(1);
-        self.wasa_roots_recovered = true;
-        self.wasa_roots_recovering = false;
-        self.wasa_bot_failure_resynced = false;
-        self.wasa_bot_failure_pending = false;
+        self.privacy.generation = self.privacy.generation.wrapping_add(1);
+        self.wasa.roots_recovered = true;
+        self.wasa.roots_recovering = false;
+        self.wasa.bot_failure_resynced = false;
+        self.wasa.bot_failure_pending = false;
         self.bot_edit_placeholders.clear();
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
-        self.sticker_turns.clear();
-        self.sticker_filings.clear();
-        self.sticker_uploads.clear();
+        self.sticker_sends.turns.clear();
+        self.sticker_sends.filings.clear();
+        self.sticker_sends.uploads.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
         // would keep running for an account that is gone, hold the next account's calls off, and
         // later write its record into the archive this logout is about to clear.
         self.shutdown_call().await;
-        self.edits.clear();
-        self.sticker_download_failed.clear();
-        self.sticker_clicked.clear();
-        self.sticker_retried.clear();
-        self.sticker_arrivals = 0;
+        self.edits.latest.clear();
+        self.picker.downloads_failed.clear();
+        self.picker.clicked.clear();
+        self.picker.retried.clear();
+        self.picker.arrivals = 0;
         self.stop_bot().await;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
@@ -242,34 +250,34 @@ impl Worker {
             .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
         self.lid_to_pn.clear();
         self.contacts.clear();
-        self.group_info_requested.clear();
-        self.group_info_queue.clear();
-        self.group_info_tries.clear();
-        self.group_info_retry.clear();
-        self.presence_subscribed.clear();
-        self.presence_waiting.clear();
+        self.group_info.requested.clear();
+        self.group_info.queue.clear();
+        self.group_info.tries.clear();
+        self.group_info.retry.clear();
+        self.presence.subscribed.clear();
+        self.presence.waiting.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
         self.prefetch.reset_session();
-        self.late_older.clear();
-        self.older_ids_match = false;
+        self.older.late.clear();
+        self.older.ids_match = false;
         self.forward_queue = None;
-        self.pending_older.clear();
+        self.older.pending.clear();
         // No phone is linked to be silent any more.
         self.retract_phone_silence();
         self.pending_avatars.clear();
         // A star request belongs to the account that just left. A task that
         // finishes after logout must not write the next account, whose
         // generations start over.
-        self.star_generation.clear();
+        self.stars.generation.clear();
         self.archive_requests.clear();
         self.pin_generation.clear();
         self.reactions_sending.clear();
         // Pin answers carry the same session as star answers.
-        self.star_session = self.star_session.wrapping_add(1);
+        self.stars.session = self.stars.session.wrapping_add(1);
         // A change or ack sent under the old account belongs to that account:
         // the next one must not inherit it, and a completion it discarded
         // cannot clear the saving state itself, so the interface drops that
@@ -278,13 +286,13 @@ impl Worker {
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
         self.group_pictures_sent.clear();
-        self.me_pn = None;
-        self.me_lid = None;
-        self.me_name = None;
-        self.me_about = None;
-        self.qr = None;
-        self.pair_code = None;
-        self.pairing_phone = None;
+        self.own.pn = None;
+        self.own.lid = None;
+        self.own.name = None;
+        self.own.about = None;
+        self.pairing.qr = None;
+        self.pairing.code = None;
+        self.pairing.phone = None;
         self.set_syncing(false);
         let session = self.dirs.session_db();
         for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -298,26 +306,26 @@ impl Worker {
         self.emit_labels();
         self.emit_communities();
         self.emit(Event::Drafts(Vec::new()));
-        self.privacy_ready = false;
-        self.privacy_confirmed = false;
-        self.privacy_snapshot = false;
-        self.phone_unarchive_chats = None;
-        self.phone_unarchive_unread = false;
+        self.privacy.ready = false;
+        self.privacy.confirmed = false;
+        self.privacy.snapshot = false;
+        self.unarchive.phone = None;
+        self.unarchive.phone_unread = false;
         // The next account's phone has said nothing yet.
-        self.link_previews_disabled = true;
-        self.link_previews_unknown = true;
-        self.link_previews_reading = false;
+        self.link_previews.disabled = true;
+        self.link_previews.unknown = true;
+        self.link_previews.reading = false;
         self.emit(Event::LinkPreviewsDisabled(true));
         // Reads for the unlinked account must not be answered for the next.
         self.withheld_pages.clear();
         self.early.clear();
         // Downloads still running belong to the account that went away.
         self.status_downloads.clear();
-        self.privacy_reveal_at = None;
-        self.privacy_attempts = 0;
-        self.privacy_warned = false;
-        self.privacy_recovering = false;
-        self.privacy_retry = Instant::now();
+        self.privacy.reveal_at = None;
+        self.privacy.attempts = 0;
+        self.privacy.warned = false;
+        self.privacy.recovering = false;
+        self.privacy.retry = Instant::now();
         self.set_status(LinkStatus::LoggedOut);
         // Recreate the store so the next connection starts linking.
         self.start_bot().await;
@@ -333,8 +341,8 @@ impl Worker {
             ));
             return;
         };
-        self.pairing_phone = Some(phone.clone());
-        self.pair_code = None;
+        self.pairing.phone = Some(phone.clone());
+        self.pairing.code = None;
         let status = self.unlinked();
         self.set_status(status);
         let commands = self.commands.clone();
@@ -354,12 +362,12 @@ impl Worker {
     pub(super) fn pair_code_received(&mut self, result: Result<String, String>) {
         match result {
             Ok(code) => {
-                self.pair_code = Some(code);
+                self.pairing.code = Some(code);
                 let status = self.unlinked();
                 self.set_status(status);
             }
             Err(error) => {
-                self.pairing_phone = None;
+                self.pairing.phone = None;
                 self.emit(Event::Error(
                     crate::i18n::gettext(self.locale, "Could not link by phone number: {error}")
                         .replace("{error}", &error.to_string()),

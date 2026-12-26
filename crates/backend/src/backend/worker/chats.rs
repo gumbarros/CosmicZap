@@ -110,7 +110,7 @@ impl Worker {
         }
         chat.labels = self.archive.chat_labels(&chat.id).unwrap_or_default();
         if chat.is_group() && chat.unread > 0 {
-            let ours: Vec<&str> = [self.me_pn.as_deref(), self.me_lid.as_deref()]
+            let ours: Vec<&str> = [self.own.pn.as_deref(), self.own.lid.as_deref()]
                 .into_iter()
                 .flatten()
                 .collect();

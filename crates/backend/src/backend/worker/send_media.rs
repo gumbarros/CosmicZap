@@ -4,7 +4,7 @@ use super::*;
 
 impl Worker {
     pub(super) fn send_turn(&mut self, chat: &ChatId) -> (Option<oneshot::Receiver<()>>, SendTurn) {
-        take_turn(&mut self.send_turns, self.privacy_generation, chat)
+        take_turn(&mut self.send_turns, self.privacy.generation, chat)
     }
 
     /// Dispatches selected files with the first attachment carrying the caption and quote.

@@ -68,7 +68,7 @@ impl State {
     /// After reconnect, phone history may be available again.
     ///
     /// An in-flight request keeps `history_chat`: the worker still waits for
-    /// it in `pending_older`, and its answer or its timeout is what frees the
+    /// it in `older.pending`, and its answer or its timeout is what frees the
     /// turn and rotates the chat.
     pub fn on_connected(&mut self) {
         self.exhausted.clear();
@@ -365,7 +365,7 @@ impl Worker {
         if self.prefetch.needs_chats() {
             self.refresh_prefetch_queue();
         }
-        let busy = !self.pending_older.is_empty() || self.poll_history.in_flight();
+        let busy = !self.older.pending.is_empty() || self.poll_history.in_flight();
         let Some(chat) = self.prefetch.next_history(Instant::now(), busy) else {
             return;
         };

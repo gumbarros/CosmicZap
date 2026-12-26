@@ -1217,7 +1217,7 @@ impl Worker {
     /// them (#919). Nobody calls themselves, so none of them belongs there;
     /// the phone's own call-log messages are left alone.
     pub(super) fn drop_own_chat_calls(&mut self) {
-        let Some(me) = self.me_pn.clone().or_else(|| self.me_lid.clone()) else {
+        let Some(me) = self.own.pn.clone().or_else(|| self.own.lid.clone()) else {
             return;
         };
         let chat = self.canonical_str(&me);
@@ -1866,7 +1866,7 @@ mod tests {
         worker
             .lid_to_pn
             .insert("200000000000001".to_owned(), "15550002222".to_owned());
-        worker.me_lid = Some("200000000000009@lid".to_owned());
+        worker.own.lid = Some("200000000000009@lid".to_owned());
         let incoming = group_offer(vec![
             member("200000000000001", true),
             member("200000000000002", true),
@@ -1999,7 +1999,7 @@ mod tests {
         use crate::calls::test_offers::{CREATOR, group_offer, member};
         let _on = calls::override_group_calls(true);
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
-        worker.me_pn = Some("15550002222@s.whatsapp.net".to_owned());
+        worker.own.pn = Some("15550002222@s.whatsapp.net".to_owned());
         worker
             .lid_to_pn
             .insert("200000000000001".to_owned(), "15550002222".to_owned());
@@ -2030,7 +2030,7 @@ mod tests {
         use crate::calls::test_offers::{CREATOR, group_offer, member};
         let _off = calls::override_group_calls(false);
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
-        worker.me_lid = Some(CREATOR.to_owned());
+        worker.own.lid = Some(CREATOR.to_owned());
         let incoming = group_offer(vec![
             member("200000000000001", true),
             member("200000000000002", false),
@@ -2535,8 +2535,8 @@ mod tests {
             record
         };
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
-        worker.me_pn = Some(me.to_owned());
-        worker.me_lid = Some("200000000000009@lid".to_owned());
+        worker.own.pn = Some(me.to_owned());
+        worker.own.lid = Some("200000000000009@lid".to_owned());
         worker.call_log_entry(
             "CALLOWN1",
             None,
@@ -2580,7 +2580,7 @@ mod tests {
         record.group_jid = Some(group.to_owned());
         for notice_first in [true, false] {
             let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
-            worker.me_pn = Some("4917000000001@s.whatsapp.net".to_owned());
+            worker.own.pn = Some("4917000000001@s.whatsapp.net".to_owned());
             if notice_first {
                 worker.missed_call_entry(&missed("CALLGROUP"));
             }
@@ -2671,7 +2671,7 @@ mod tests {
             thumbnail: None,
         };
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
-        worker.me_pn = Some(me.to_owned());
+        worker.own.pn = Some(me.to_owned());
         let local = format!("{}OWN1", crate::model::CALL_ENTRY_PREFIX);
         for (chat, id) in [(me, local.as_str()), (me, "PHONE1"), (peer, local.as_str())] {
             worker.ensure_chat(chat, None);
@@ -2701,7 +2701,7 @@ mod tests {
         ] {
             let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
             worker.archive.ensure_chat(GROUP, "Book club").unwrap();
-            worker.me_lid = Some("200000000000009@lid".to_owned());
+            worker.own.lid = Some("200000000000009@lid".to_owned());
             let incoming = group_offer(vec![
                 member("200000000000001", true),
                 member("200000000000002", false),

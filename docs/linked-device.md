@@ -16,7 +16,7 @@ CosmicZap registers with:
 | Application version | not set by CosmicZap |
 | Computer name | not sent |
 
-The tests beside `linked_device` in `crates/backend/src/backend/worker.rs` hold it to that.
+The tests of `linked_device` in `crates/backend/src/backend/worker/tests/connection.rs` hold it to that.
 On the phone, **Linked devices** therefore shows a browser on your system
 rather than "CosmicZap".
 

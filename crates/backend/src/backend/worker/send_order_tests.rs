@@ -90,7 +90,7 @@ fn an_attachment_staged_before_a_sign_out_is_dropped() {
     let (_, turn) = worker.send_turn(&chat);
     let (next, _) = worker.send_turn(&chat);
     let mut next = next.unwrap();
-    worker.privacy_generation = worker.privacy_generation.wrapping_add(1);
+    worker.privacy.generation = worker.privacy.generation.wrapping_add(1);
     let row = crate::archive::tests::message(&chat, "attachment", 100, true);
     worker.outbound(chat.clone(), row, Vec::new(), Some(turn));
     assert!(matches!(next.try_recv(), Err(TryRecvError::Closed)));

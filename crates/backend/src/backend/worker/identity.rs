@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// The linked account's own ids and profile.
+pub(super) struct OwnIdentity {
+    pub(super) pn: Option<String>,
+    pub(super) lid: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) about: Option<String>,
+}
+
 impl Worker {
     /// Keeps the profile changes WhatsApp accepted.
     pub(super) fn profile_saved(
@@ -12,11 +20,11 @@ impl Worker {
     ) {
         if let Some(name) = name {
             let _ = self.archive.set_meta("me_name", &name);
-            self.me_name = Some(name);
+            self.own.name = Some(name);
         }
         if let Some(about) = about {
             let _ = self.archive.set_meta("me_about", &about);
-            self.me_about = Some(about).filter(|about| !about.is_empty());
+            self.own.about = Some(about).filter(|about| !about.is_empty());
         }
         if picture {
             let me = self.me();
@@ -32,9 +40,10 @@ impl Worker {
 impl Worker {
     /// Canonical id used for our account.
     pub(super) fn me(&self) -> String {
-        self.me_pn
+        self.own
+            .pn
             .clone()
-            .or_else(|| self.me_lid.clone())
+            .or_else(|| self.own.lid.clone())
             .unwrap_or_else(|| "me".to_owned())
     }
 
@@ -43,14 +52,14 @@ impl Worker {
     pub(super) fn me_event(&self) -> Event {
         Event::Me {
             id: self.me(),
-            lid: self.me_lid.clone(),
-            name: self.me_name.clone(),
-            about: self.me_about.clone(),
+            lid: self.own.lid.clone(),
+            name: self.own.name.clone(),
+            about: self.own.about.clone(),
         }
     }
 
     pub(super) fn is_me(&self, id: &str) -> bool {
-        self.me_pn.as_deref() == Some(id) || self.me_lid.as_deref() == Some(id)
+        self.own.pn.as_deref() == Some(id) || self.own.lid.as_deref() == Some(id)
     }
 
     // --- ids -------------------------------------------------------------
@@ -80,8 +89,8 @@ impl Worker {
         // What is sent next still follows what is on its way.
         for line in [
             &mut self.send_turns,
-            &mut self.sticker_turns,
-            &mut self.sticker_filings,
+            &mut self.sticker_sends.turns,
+            &mut self.sticker_sends.filings,
         ] {
             if let Some(last) = line.remove(&lid_chat) {
                 line.entry(chat.clone()).or_insert(last);
@@ -334,7 +343,7 @@ impl Worker {
                 let id = self.canonical_str(&jid);
                 let phone = || crate::model::phone_of(&id).map(crate::util::phone);
                 let name = if id == self.me() || self.is_me(&id) {
-                    nonempty(&self.me_name).or_else(phone)
+                    nonempty(&self.own.name).or_else(phone)
                 } else {
                     let contact = self.contacts.get(&id).or_else(|| self.contacts.get(&jid));
                     contact
@@ -464,21 +473,21 @@ impl Worker {
         if let Some(pn) = pn {
             let pn = pn.to_non_ad_string();
             let _ = self.archive.set_meta("me_pn", &pn);
-            self.me_pn = Some(pn);
+            self.own.pn = Some(pn);
         }
         if let Some(lid) = lid {
             let lid = lid.to_non_ad_string();
             let _ = self.archive.set_meta("me_lid", &lid);
-            self.me_lid = Some(lid);
+            self.own.lid = Some(lid);
         }
-        if let (Some(pn), Some(lid)) = (self.me_pn.clone(), self.me_lid.clone())
+        if let (Some(pn), Some(lid)) = (self.own.pn.clone(), self.own.lid.clone())
             && let (Some(pn), Some(lid)) = (Self::jid_of(&pn), Self::jid_of(&lid))
         {
             self.learn_pair(&lid, &pn);
         }
         if let Some(name) = name.filter(|name| !name.is_empty()) {
             let _ = self.archive.set_meta("me_name", &name);
-            self.me_name = Some(name);
+            self.own.name = Some(name);
         }
         self.emit(self.me_event());
     }
@@ -587,8 +596,8 @@ impl Worker {
 impl Worker {
     /// Keeps the account's about text and shows it.
     pub(super) fn me_info(&mut self, about: Option<String>) {
-        self.me_about = about;
-        match &self.me_about {
+        self.own.about = about;
+        match &self.own.about {
             Some(about) => {
                 let _ = self.archive.set_meta("me_about", about);
             }

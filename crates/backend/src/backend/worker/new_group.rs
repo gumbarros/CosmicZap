@@ -80,7 +80,7 @@ impl Worker {
             return refuse(self, CreateFailure::Offline);
         };
         log::info!("creating a group with {} members", picked.len());
-        let me: Vec<String> = [self.me_pn.clone(), self.me_lid.clone()]
+        let me: Vec<String> = [self.own.pn.clone(), self.own.lid.clone()]
             .into_iter()
             .flatten()
             .collect();
@@ -350,7 +350,7 @@ mod tests {
     #[tokio::test]
     async fn a_group_needs_members_a_name_and_the_link() {
         let (mut worker, events) = worker();
-        worker.me_pn = Some("15550000000@s.whatsapp.net".into());
+        worker.own.pn = Some("15550000000@s.whatsapp.net".into());
         let ada = "15550000001@s.whatsapp.net";
         for (command, failure) in [
             (create("Club", &[]), CreateFailure::NoMembers),
@@ -420,7 +420,7 @@ mod tests {
         );
         // The metadata is known, so nothing asks for it again.
         worker.request_group_info(chat, false);
-        assert!(worker.group_info_queue.is_empty());
+        assert!(worker.group_info.queue.is_empty());
     }
 
     #[tokio::test]

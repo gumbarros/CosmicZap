@@ -132,12 +132,24 @@ use outgoing::*;
 use parse::*;
 use parse_history::*;
 use phone_history::*;
-#[cfg(test)]
 use presence::*;
 use receipts::*;
 use removals::*;
 use transfers::*;
 use uploads::*;
+
+use archive_chats::UnarchiveRule;
+use connection::Pairing;
+use contact_names::FirstNames;
+use editing::Edits;
+use groups::GroupInfoState;
+use identity::OwnIdentity;
+use link_preview_setting::LinkPreviews;
+use stars::StarSync;
+use sticker_picker::FavoriteStickers;
+use sticker_picker::StickerPicker;
+use stickers::StickerSends;
+use wasa_recovery::WasaRecovery;
 
 use super::PAGE;
 use super::{
@@ -544,20 +556,26 @@ pub async fn run(
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         locale,
-        privacy_ready: privacy_confirmed,
-        privacy_confirmed,
-        privacy_snapshot,
-        privacy_reveal_at: (!privacy_confirmed).then(|| Instant::now() + PRIVACY_GRACE),
-        privacy_attempts: 0,
-        privacy_warned: false,
-        privacy_recovering: false,
-        privacy_generation: 0,
+        privacy: PrivacyGate {
+            ready: privacy_confirmed,
+            confirmed: privacy_confirmed,
+            snapshot: privacy_snapshot,
+            reveal_at: (!privacy_confirmed).then(|| Instant::now() + PRIVACY_GRACE),
+            attempts: 0,
+            warned: false,
+            recovering: false,
+            generation: 0,
+            retry: Instant::now(),
+        },
         blocklist: Default::default(),
         message_removals_in_flight: HashSet::new(),
         contact_generation: 0,
-        privacy_retry: Instant::now(),
-        star_generation: HashMap::new(),
-        star_session: 0,
+        stars: StarSync {
+            generation: HashMap::new(),
+            session: 0,
+            recovered: stars_recovered,
+            recovering: false,
+        },
         archive_requests: HashMap::new(),
         archive_sequence: 0,
         account_session: 0,
@@ -578,78 +596,67 @@ pub async fn run(
         call_devices: crate::calls::DeviceList::default(),
         preferred_devices,
         wa_sender,
-        me_pn: None,
-        me_lid: None,
-        me_name: None,
-        me_about: None,
+        own: OwnIdentity {
+            pn: None,
+            lid: None,
+            name: None,
+            about: None,
+        },
         lid_to_pn: HashMap::new(),
         contacts: HashMap::new(),
         status: LinkStatus::Starting,
-        pairing_phone: None,
-        pair_code: None,
-        qr: None,
+        pairing: Default::default(),
         syncing: false,
         sync_deadline: None,
-        group_info_requested: HashSet::new(),
-        leave_generation: HashMap::new(),
-        subject_generation: HashMap::new(),
-        settings_generation: HashMap::new(),
+        group_info: Default::default(),
         group_pictures_sent: HashMap::new(),
-        description_generation: HashMap::new(),
-        group_info_generation: HashMap::new(),
-        edits: HashMap::new(),
-        edit_sequence: 0,
-        group_info_queue: std::collections::VecDeque::new(),
-        group_info_tries: HashMap::new(),
-        group_info_retry: Vec::new(),
-        presence_subscribed: HashSet::new(),
-        presence_waiting: HashSet::new(),
+        edits: Default::default(),
+        presence: PresenceState {
+            wanted: false,
+            changed: Instant::now(),
+            sent: None,
+            in_flight: false,
+            refresh_pending: false,
+            generation: 0,
+            subscribed: HashSet::new(),
+            waiting: HashSet::new(),
+        },
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
-        keep_chats_archived: true,
-        phone_unarchive_chats,
-        phone_unarchive_unread,
-        link_previews_disabled,
-        link_previews_unknown,
-        link_previews_reading: false,
-        preview_fetch: None,
-        online_wanted: false,
-        online_changed: Instant::now(),
-        online_sent: None,
-        presence_in_flight: false,
-        presence_refresh_pending: false,
-        presence_generation: 0,
+        unarchive: UnarchiveRule {
+            keep_archived: true,
+            phone: phone_unarchive_chats,
+            phone_unread: phone_unarchive_unread,
+        },
+        link_previews: LinkPreviews {
+            disabled: link_previews_disabled,
+            unknown: link_previews_unknown,
+            reading: false,
+            fetch: None,
+        },
         channel_list_generation: 0,
-        pending_older: HashMap::new(),
-        older_warned: HashSet::new(),
-        phone_silence_shown: false,
+        older: Default::default(),
         pending_avatars: HashMap::new(),
         channel_pictures: Default::default(),
-        sticker_fetches: HashSet::new(),
-        sticker_downloads: HashSet::new(),
-        recent_hashes: HashMap::new(),
-        emoji_cache: HashMap::new(),
-        favorite_fetches: HashSet::new(),
-        sticker_pace: Default::default(),
-        sticker_failed: HashSet::new(),
-        sticker_download_failed: HashSet::new(),
-        sticker_resume: false,
-        sticker_clicked: HashSet::new(),
-        sticker_retried: HashSet::new(),
-        sticker_arrivals: 0,
-        favorites_pushing: false,
-        favorites_again: false,
-        favorites_recovered,
-        favorites_recovering: false,
-        first_names_recovered,
-        first_names_recovering: false,
+        picker: Default::default(),
+        favorites: FavoriteStickers {
+            fetches: HashSet::new(),
+            pushing: false,
+            again: false,
+            recovered: favorites_recovered,
+            recovering: false,
+        },
+        first_names: FirstNames {
+            recovered: first_names_recovered,
+            recovering: false,
+        },
         bot_names_asked: HashSet::new(),
-        stars_recovered,
-        stars_recovering: false,
-        wasa_roots_recovered,
-        wasa_roots_recovering: false,
-        wasa_bot_failure_resynced: false,
-        wasa_bot_failure_pending: false,
+        wasa: WasaRecovery {
+            roots_recovered: wasa_roots_recovered,
+            roots_recovering: false,
+            bot_failure_resynced: false,
+            bot_failure_pending: false,
+        },
         bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
@@ -660,15 +667,10 @@ pub async fn run(
         poll_sending: HashSet::new(),
         prefetch: prefetch::State::default(),
         chat_export: chat_export::State::default(),
-        older_serial: 0,
-        late_older: VecDeque::new(),
-        older_ids_match: false,
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
         send_turns: HashMap::new(),
-        sticker_turns: HashMap::new(),
-        sticker_filings: HashMap::new(),
-        sticker_uploads: HashMap::new(),
+        sticker_sends: Default::default(),
         receipts_watch: None,
         receipts_pruned: Instant::now(),
         early: Default::default(),
@@ -887,8 +889,8 @@ impl Worker {
             RuntimeEvent::PresenceNotSubscribed { chat } => {
                 // Only a request already made can fail; an unlink since then
                 // forgot it.
-                if self.presence_subscribed.remove(&chat) {
-                    self.presence_waiting.insert(chat);
+                if self.presence.subscribed.remove(&chat) {
+                    self.presence.waiting.insert(chat);
                 }
             }
         }
@@ -1016,7 +1018,7 @@ enum WithheldPage {
     Media(ChatId, u64),
 }
 
-/// See `Worker::edits`.
+/// See `Worker::edits.latest`.
 #[derive(Default)]
 struct EditGenerations {
     sent: u64,
@@ -1056,31 +1058,14 @@ struct Worker {
     /// dialog titles and failure texts. The interface's, sent at start and
     /// whenever the setting changes.
     locale: crate::i18n::Locale,
-    /// Private content may reach the UI.
-    privacy_ready: bool,
-    /// Phone lock state is known to be mirrored in the archive.
-    privacy_confirmed: bool,
-    /// Lock state must be rebuilt from a snapshot rather than caught up.
-    privacy_snapshot: bool,
-    /// When content is shown even though lock state is still unconfirmed.
-    privacy_reveal_at: Option<Instant>,
-    privacy_attempts: u32,
-    privacy_warned: bool,
-    privacy_recovering: bool,
-    privacy_generation: u64,
+    /// Whether private content may be shown yet, and the recovery of the phone's lock state.
+    privacy: PrivacyGate,
     blocklist: crate::blocking::Blocklist,
     /// Serializes requests for one message, including across privacy-id mapping.
     message_removals_in_flight: HashSet<(ChatId, String)>,
     contact_generation: u64,
-    privacy_retry: Instant,
-    /// Latest star or unstar attempt per message. A finished request whose
-    /// generation is older than this is dropped.
-    star_generation: HashMap<(String, String), u64>,
-    /// The account the star requests in flight belong to. A task that keeps
-    /// the client of the account that left can finish after the next one has
-    /// linked, and the per-message generations start over there, so the
-    /// session has to be checked as well.
-    star_session: u64,
+    /// Star requests in flight, and the replay of the phone's stars.
+    stars: StarSync,
     archive_requests: HashMap<ChatId, u64>,
     archive_sequence: u64,
     /// Latest pin or unpin attempt per message. A finished request whose
@@ -1105,13 +1090,8 @@ struct Worker {
     awaiting_ack: HashMap<String, AwaitingAck>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
-    /// Stickers keep their own line, so one never waits behind a video.
-    sticker_turns: HashMap<ChatId, oneshot::Receiver<()>>,
-    /// Per chat, resolved once the sticker picked last is in the chat, so
-    /// bubbles show in click order even when a later one is read sooner.
-    sticker_filings: HashMap<ChatId, oneshot::Receiver<()>>,
-    /// Stickers shown in a chat but not handed to the send yet, by message id.
-    sticker_uploads: HashMap<String, ChatId>,
+    /// The order stickers are filed and sent in.
+    sticker_sends: StickerSends,
     /// The group message whose "Message info" is open.
     receipts_watch: Option<(ChatId, String)>,
     /// When receipts that never found their message were last dropped.
@@ -1123,17 +1103,8 @@ struct Worker {
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
-    /// Numbers phone-history requests, so a send result or a late answer is
-    /// matched to the request it belongs to rather than to whichever request
-    /// the chat has now.
-    older_serial: u64,
-    /// Requests that timed out but whose answer may still arrive, oldest
-    /// first and bounded. A late answer is matched to one of these instead of
-    /// being taken for a newer request of the same chat.
-    late_older: VecDeque<LateOlder>,
-    /// Whether an answer has carried the id of the request it answers. Until
-    /// one has, an answer with an unknown id is still matched by its chat.
-    older_ids_match: bool,
+    /// Requests to the phone for older messages.
+    older: OlderHistory,
     dirs: AccountDirs,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
@@ -1142,36 +1113,18 @@ struct Worker {
     client: Option<Arc<Client>>,
     handle: Option<BotHandle>,
     wa_sender: mpsc::UnboundedSender<RuntimeEvent>,
-    me_pn: Option<String>,
-    me_lid: Option<String>,
-    me_name: Option<String>,
-    me_about: Option<String>,
+    /// The linked account's own ids and profile.
+    own: OwnIdentity,
     /// Privacy-id user part to phone-number user part.
     lid_to_pn: HashMap<String, String>,
     contacts: HashMap<String, Contact>,
     status: LinkStatus,
-    pairing_phone: Option<String>,
-    pair_code: Option<String>,
-    qr: Option<String>,
+    /// What a device being linked shows: the QR code, or the number and its code.
+    pairing: Pairing,
     syncing: bool,
     sync_deadline: Option<Instant>,
-    /// Groups queued or already requested. Queries are rate-limited.
-    group_info_requested: HashSet<String>,
-    /// Pending group metadata queue.
-    group_info_queue: std::collections::VecDeque<String>,
-    /// Group metadata attempt counts.
-    /// Bumped whenever a leave is confirmed. `query_group_info` runs in a
-    /// spawned task, so metadata asked for before the leave can land after it;
-    /// the snapshot carries the generation it was issued in and a stale one
-    /// cannot resurrect the chat.
-    leave_generation: HashMap<String, u64>,
-    /// Bumped whenever a rename made here is confirmed, for the same reason:
-    /// metadata asked for before it must not bring the old subject back.
-    subject_generation: HashMap<String, u64>,
-    /// Bumped whenever a permission or member change made here is accepted:
-    /// metadata asked for before it (the library joins a query already in
-    /// flight) must not bring the old permissions or members back.
-    settings_generation: HashMap<String, u64>,
+    /// Group metadata requests, and the generations that keep a stale answer from undoing a newer change.
+    group_info: GroupInfoState,
     /// The photo each group was last sent, kept until WhatsApp answers so an
     /// accepted one shows at once rather than after a lookup the server may
     /// still answer with the old picture.
@@ -1186,128 +1139,35 @@ struct Worker {
     /// Bumped on every `refresh_communities` call so older snapshots cannot
     /// overwrite a newer refresh within the same account session.
     communities_refresh_generation: u64,
-    /// Description notices must outlive metadata requested before they arrived.
-    description_generation: HashMap<String, u64>,
-    /// Superseded metadata operations cannot update the archive or retry queue.
-    group_info_generation: HashMap<String, u64>,
-    /// The newest edit sent from here and the newest one applied, per
-    /// message. The archive changes only when WhatsApp accepts an edit.
-    edits: HashMap<(ChatId, String), EditGenerations>,
-    edit_sequence: u64,
-    group_info_tries: HashMap<String, u32>,
-    /// Next retry time for failed group metadata requests.
-    group_info_retry: Vec<(Instant, String)>,
-    /// Direct chats whose contact's presence was asked for.
-    presence_subscribed: HashSet<String>,
-    /// Direct chats whose contact's presence is asked for once connected.
-    presence_waiting: HashSet<String>,
+    /// Message edits sent from here.
+    edits: Edits,
+    /// Our online presence, and whose presence was asked for.
+    presence: PresenceState,
     /// Chosen folder for new downloads, when not the cache.
     download_folder: Option<PathBuf>,
     /// Clean each chosen root once, before this worker can start downloads there.
     cleaned_download_folders: HashSet<PathBuf>,
-    /// Settings' "Keep chats archived", for an account whose phone has not
-    /// sent its own. Off, a new message unarchives its chat here, as the
-    /// phone does; WhatsApp sends no mutation for it.
-    keep_chats_archived: bool,
-    /// The phone's own "Keep chats archived", inverted as WhatsApp sends it
-    /// (`Some(true)`: a new message unarchives). It wins over Settings'.
-    phone_unarchive_chats: Option<bool>,
-    /// The phone's own "Disable link previews": while on, nothing is fetched
-    /// for a link we send. Also on until the phone has said.
-    link_previews_disabled: bool,
-    /// The phone has not said yet, so its setting is read from a snapshot.
-    link_previews_unknown: bool,
-    /// That read is running.
-    link_previews_reading: bool,
-    /// The composer's page fetch in flight; a newer request aborts it.
-    preview_fetch: Option<tokio::task::JoinHandle<()>>,
-    /// The stored phone setting could not be read at startup; it is read
-    /// again when needed, and chats stay archived until it is.
-    phone_unarchive_unread: bool,
-    /// Whether the window is focused and visible.
-    online_wanted: bool,
-    /// When `online_wanted` last changed.
-    online_changed: Instant,
-    /// The presence last confirmed on this connection.
-    online_sent: Option<bool>,
-    /// A presence request currently awaiting its result.
-    presence_in_flight: bool,
-    /// Push-name sync can trigger a library-owned availability announcement.
-    presence_refresh_pending: bool,
-    /// Invalidates completions from an older connection.
-    presence_generation: u64,
+    /// Whether a new message takes its chat out of the archive.
+    unarchive: UnarchiveRule,
+    /// Whether links are previewed, and the composer's preview.
+    link_previews: LinkPreviews,
     /// Bumped by each connection's followed-channel query, so the answer of
     /// an earlier one cannot rename or drop channels after a newer one.
     channel_list_generation: u64,
-    /// Pending phone-history requests by chat.
-    pending_older: HashMap<ChatId, OlderRequest>,
-    /// Chats already told that the phone did not answer; cleared when the
-    /// phone sends that chat's history or the link reconnects.
-    older_warned: HashSet<ChatId>,
-    /// Whether the window shows the phone-silence warning. Any page from the
-    /// phone takes it back, so it outlives `older_warned`'s resets.
-    phone_silence_shown: bool,
     /// Deferred profile-picture requests and how to retry them.
     pending_avatars: HashMap<(String, bool), PendingAvatar>,
     /// Followed channels' pictures, which no profile-picture lookup finds.
     channel_pictures: channel_pictures::ChannelPictures,
-    /// Active recent-sticker downloads by hash.
-    sticker_fetches: HashSet<String>,
-    /// Active chat-sticker downloads by chat and message id.
-    sticker_downloads: HashSet<(ChatId, String)>,
-    /// Cancel flags of the files being sent.
-    /// Content hashes of the stickers last listed in Recent, by file.
-    recent_hashes: HashMap<PathBuf, String>,
-    /// Sticker emojis by file, with the size and time they were read at.
-    emoji_cache: HashMap<PathBuf, EmojiStamp>,
-    /// Favorite stickers being fetched from the phone's list, by hash.
-    favorite_fetches: HashSet<String>,
-    /// Favorites waiting for their turn, and the pause the server asked for.
-    sticker_pace: sticker_pace::Pace,
-    /// Recent stickers whose download failed this session, not asked again.
-    sticker_failed: HashSet<String>,
-    /// Chat stickers whose picker download failed this session, not asked
-    /// again.
-    sticker_download_failed: HashSet<(ChatId, String)>,
-    /// The server paused picker downloads with some left to fetch; the tick
-    /// fetches them once the pause is over.
-    sticker_resume: bool,
-    /// Chat stickers clicked while a picker download of theirs was in
-    /// flight, downloaded again, re-upload and all, if that one fails.
-    sticker_clicked: HashSet<(ChatId, String)>,
-    /// Those clicked stickers downloading again; one that arrives refreshes
-    /// the picker's shelves, as a picker download would.
-    sticker_retried: HashSet<(ChatId, String)>,
-    /// Picker stickers that arrived since the shelves were last sent.
-    sticker_arrivals: usize,
-    /// Whether favorite changes are on their way to the phone.
-    favorites_pushing: bool,
-    /// More favorite changes arrived while a push was running.
-    favorites_again: bool,
-    /// The phone's favorites from before CosmicZap followed them were replayed.
-    favorites_recovered: bool,
-    /// That replay is running.
-    favorites_recovering: bool,
-    /// The phone's contacts from before first names were kept were replayed.
-    first_names_recovered: bool,
-    /// That replay is running.
-    first_names_recovering: bool,
+    /// Downloads behind the sticker picker's shelves.
+    picker: StickerPicker,
+    /// Favorite stickers on their way to and from the phone.
+    favorites: FavoriteStickers,
+    /// The replay of the phone's contacts for their first names.
+    first_names: FirstNames,
     /// Bot chats whose profile name was asked this session.
     bot_names_asked: HashSet<String>,
-    /// The phone's stars from before CosmicZap followed them were replayed.
-    stars_recovered: bool,
-    /// That replay is running.
-    stars_recovering: bool,
-    /// True once `regular_high` has been replayed for WASA root secrets.
-    wasa_roots_recovered: bool,
-    /// True while that WASA root snapshot replay is running.
-    wasa_roots_recovering: bool,
-    /// True once an undecryptable bot reply triggered a fallback snapshot
-    /// replay on this connection.
-    wasa_bot_failure_resynced: bool,
-    /// True when an undecryptable bot reply arrived while connecting or while
-    /// another WASA replay was already in flight.
-    wasa_bot_failure_pending: bool,
+    /// The replay of WASA root secrets for unreadable bot replies.
+    wasa: WasaRecovery,
     /// Failure-notice placeholder row id for a readable bot reply that later
     /// received undecryptable edit chunks, keyed by `(chat, target_id)`.
     bot_edit_placeholders: HashMap<(ChatId, String), String>,
@@ -1357,7 +1217,7 @@ fn archive_range(jid: &Jid, last: Option<&Message>) -> whatsapp_rust::SyncAction
 impl Worker {
     fn emit(&self, mut event: Event) {
         if let Event::Syncing(syncing) = &mut event {
-            *syncing |= !self.privacy_ready;
+            *syncing |= !self.privacy.ready;
         }
         // An upgraded archive has no reliable lock state until the library's
         // authenticated replay has completed. Keep private content off the UI
@@ -1366,7 +1226,7 @@ impl Worker {
         // the interface cannot know it, so an incoming call would take the window and name a
         // hidden caller. It is re-sent from `reveal_private_content` once the locks are known, so
         // a call that arrived mid-recovery still rings rather than being lost.
-        if !self.privacy_ready
+        if !self.privacy.ready
             && matches!(
                 event,
                 Event::Blocklist { .. }
@@ -1432,11 +1292,11 @@ impl Worker {
     }
 
     fn load_state(&mut self) {
-        self.me_pn = self.archive.meta("me_pn").ok().flatten();
-        self.me_lid = self.archive.meta("me_lid").ok().flatten();
-        self.me_name = self.archive.meta("me_name").ok().flatten();
+        self.own.pn = self.archive.meta("me_pn").ok().flatten();
+        self.own.lid = self.archive.meta("me_lid").ok().flatten();
+        self.own.name = self.archive.meta("me_name").ok().flatten();
         // An empty value records that the account has no About text.
-        self.me_about = self
+        self.own.about = self
             .archive
             .meta("me_about")
             .ok()
@@ -1452,10 +1312,10 @@ impl Worker {
                 .collect();
         }
         self.retry_confirmed_message_removals();
-        if self.me_pn.is_some() || self.me_lid.is_some() {
+        if self.own.pn.is_some() || self.own.lid.is_some() {
             self.emit(self.me_event());
         }
-        self.emit(Event::LinkPreviewsDisabled(self.link_previews_disabled));
+        self.emit(Event::LinkPreviewsDisabled(self.link_previews.disabled));
         self.emit(Event::Contacts(self.contacts.values().cloned().collect()));
         self.emit_chats();
     }

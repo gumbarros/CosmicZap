@@ -13,7 +13,7 @@ async fn pairing_qr_opens_linked_devices_from_a_phone_camera() {
         .handle_wa_event(Arc::new(wa_events::Event::PairingQrCode(qr)))
         .await;
     assert_eq!(
-        worker.qr.as_deref(),
+        worker.pairing.qr.as_deref(),
         Some("https://wa.me/settings/linked_devices#ref,noise,identity,adv,0")
     );
 }
@@ -24,7 +24,7 @@ async fn pairing_qr_opens_linked_devices_from_a_phone_camera() {
 #[tokio::test]
 async fn spent_pairing_refs_start_a_fresh_client() {
     let (mut worker, _events, mut commands, _wa) = worker();
-    worker.qr = Some("https://wa.me/settings/linked_devices#ref".into());
+    worker.pairing.qr = Some("https://wa.me/settings/linked_devices#ref".into());
     worker
         .handle_wa_event(Arc::new(wa_events::Event::PairingQrCodesExhausted(
             wa_events::PairingQrCodesExhausted::builder()
@@ -32,7 +32,10 @@ async fn spent_pairing_refs_start_a_fresh_client() {
                 .build(),
         )))
         .await;
-    assert!(worker.qr.is_none(), "the spent code stops being shown");
+    assert!(
+        worker.pairing.qr.is_none(),
+        "the spent code stops being shown"
+    );
     assert!(
         matches!(commands.try_recv(), Ok(Command::Relink)),
         "a shut-down client needs a new one, not a reconnect"
@@ -44,8 +47,8 @@ async fn spent_pairing_refs_start_a_fresh_client() {
 #[tokio::test]
 async fn a_pair_code_outliving_the_refs_keeps_its_client() {
     let (mut worker, _events, mut commands, _wa) = worker();
-    worker.pair_code = Some("FWAP1234".into());
-    worker.pairing_phone = Some("15550001111".into());
+    worker.pairing.code = Some("FWAP1234".into());
+    worker.pairing.phone = Some("15550001111".into());
     worker
         .handle_wa_event(Arc::new(wa_events::Event::PairingQrCodesExhausted(
             wa_events::PairingQrCodesExhausted::builder()
@@ -54,7 +57,7 @@ async fn a_pair_code_outliving_the_refs_keeps_its_client() {
         )))
         .await;
     assert!(commands.try_recv().is_err(), "the pairing client stays");
-    assert_eq!(worker.pair_code.as_deref(), Some("FWAP1234"));
+    assert_eq!(worker.pairing.code.as_deref(), Some("FWAP1234"));
 }
 
 /// A failed phone-number request after the QR refs were spent leaves
@@ -62,7 +65,7 @@ async fn a_pair_code_outliving_the_refs_keeps_its_client() {
 #[tokio::test]
 async fn a_failed_pair_code_request_brings_the_qr_back() {
     let (mut worker, _events, mut commands, _wa) = worker();
-    worker.pairing_phone = Some("15550001111".into());
+    worker.pairing.phone = Some("15550001111".into());
     worker
         .handle_wa_event(Arc::new(wa_events::Event::PairingCodeError(
             wa_events::PairingCodeError::builder()
@@ -70,7 +73,7 @@ async fn a_failed_pair_code_request_brings_the_qr_back() {
                 .build(),
         )))
         .await;
-    assert_eq!(worker.pairing_phone.as_deref(), None);
+    assert_eq!(worker.pairing.phone.as_deref(), None);
     assert!(matches!(commands.try_recv(), Ok(Command::Relink)));
 }
 

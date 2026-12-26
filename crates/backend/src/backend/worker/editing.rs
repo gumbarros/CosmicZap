@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Message edits sent from here.
+#[derive(Default)]
+pub(super) struct Edits {
+    /// The newest edit sent from here and the newest one applied, per
+    /// message. The archive changes only when WhatsApp accepts an edit.
+    pub(super) latest: HashMap<(ChatId, String), EditGenerations>,
+    pub(super) sequence: u64,
+}
+
 impl Worker {
     /// Files an edit's own id under the message it edited, applying the
     /// receipts that arrived before the two were known to be one. The message
@@ -29,8 +38,8 @@ impl Worker {
         secrets: &HashMap<String, Vec<u8>>,
     ) -> Option<(wa::Message, Vec<u8>)> {
         let (author, fallback) = if from_me {
-            let pn = self.me_pn.as_deref().and_then(Self::jid_of);
-            let lid = self.me_lid.as_deref().and_then(Self::jid_of);
+            let pn = self.own.pn.as_deref().and_then(Self::jid_of);
+            let lid = self.own.lid.as_deref().and_then(Self::jid_of);
             match (pn, lid) {
                 (Some(pn), lid) => (pn, lid),
                 (None, Some(lid)) => (lid, None),
@@ -151,12 +160,13 @@ impl Worker {
 
     /// Numbers an edit about to be sent, the newest for its message.
     pub(super) fn begin_edit(&mut self, chat: &str, id: &str) -> u64 {
-        self.edit_sequence += 1;
+        self.edits.sequence += 1;
         self.edits
+            .latest
             .entry((chat.to_owned(), id.to_owned()))
             .or_default()
-            .sent = self.edit_sequence;
-        self.edit_sequence
+            .sent = self.edits.sequence;
+        self.edits.sequence
     }
 
     /// Builds the outgoing edit, and the content and mentions the archive
@@ -196,7 +206,7 @@ impl Worker {
         generation: u64,
         accepted: Result<(Content, Vec<MentionRef>), String>,
     ) {
-        let edits = self.edits.get_mut(&(chat.clone(), id.clone()));
+        let edits = self.edits.latest.get_mut(&(chat.clone(), id.clone()));
         match (accepted, edits) {
             (Ok((content, mentions)), Some(edits)) if generation > edits.applied => {
                 edits.applied = generation;

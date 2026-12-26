@@ -14,6 +14,13 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   downloads, and profile pictures. The two sides talk only through
   `Command` (interface to runtime) and `Event` (runtime to interface);
   every event wakes the window through `Waker`.
+- `worker.rs` holds the `Worker` struct, its event loop, and what every topic
+  shares. Each topic has a module in `backend/worker/` with its own
+  `impl Worker` block, its helpers, and, where it has state of its own, a small
+  struct that `Worker` holds (`self.presence.wanted`, `self.older.pending`).
+  `commands.rs` and `events.rs` only route a `Command` or a protocol event: put
+  the work in the topic's module. Tests shared across topics are in
+  `worker/tests/` and `worker/receipt_tests/`.
 - Several WhatsApp accounts may be linked in one process. Each account has
   its own folder under `state/accounts/<id>/` (`session.db`, `archive.db`,
   stickers) and `cache/accounts/<id>/` (media, avatars). Never mix files,
@@ -504,14 +511,14 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   has the phone re-upload and answers with a fresh `direct_path`) and is
   fetched once more before the bubble reports "No longer on WhatsApp's
   servers". A chat sticker only the picker asked for skips the re-upload
-  (#405): the picker fetches through `sticker_pace`, two at a time, and a
+  (#405): the picker fetches through `picker.pace`, two at a time, and a
   failed one is not asked again that session. Download failures never toast; they live in the bubble as
   "... · click to retry". Copied text is refined by
   `transcript::refine`: emoji placeholders map back through each row's
   `placements`.
 - History sync can bring a chat with a name and no messages at all; a
   history request for such a chat is anchored at the present with an
-  empty message id (`worker::fetch_older`). With Fetch older history on,
+  empty message id (`Worker::fetch_older`). With Fetch older history on,
   the app asks the phone as soon as such a chat loads or opens; with it
   off, the chat offers a link that asks explicitly, since every request
   makes an iPhone show a "Finished syncing" notification (#842).

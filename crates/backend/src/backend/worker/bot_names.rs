@@ -40,7 +40,7 @@ impl Worker {
             return;
         }
         let commands = self.commands.clone();
-        let generation = self.privacy_generation;
+        let generation = self.privacy.generation;
         tokio::spawn(async move {
             use whatsapp_rust::usync::{
                 UsyncContext, UsyncMode, UsyncOutcome, UsyncProtocol, UsyncProtocolKind,
@@ -101,7 +101,7 @@ impl Worker {
         names: Vec<(String, String)>,
         failed: bool,
     ) {
-        if generation != self.privacy_generation {
+        if generation != self.privacy.generation {
             return;
         }
         if failed {
@@ -147,7 +147,7 @@ mod tests {
         worker.ensure_chat(bot, None);
         let chat = worker.archive.chat(bot).unwrap().unwrap();
         assert!(needs_bot_name(&chat), "{chat:?}");
-        let generation = worker.privacy_generation;
+        let generation = worker.privacy.generation;
         worker.bot_names(
             generation,
             vec![(bot.to_owned(), " Fixture AI ".to_owned())],
@@ -189,7 +189,7 @@ mod tests {
     async fn a_failed_bot_name_query_is_asked_again() {
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
         worker.bot_names_asked.insert("1@bot".to_owned());
-        worker.bot_names(worker.privacy_generation, Vec::new(), true);
+        worker.bot_names(worker.privacy.generation, Vec::new(), true);
         assert!(worker.bot_names_asked.is_empty());
     }
 }

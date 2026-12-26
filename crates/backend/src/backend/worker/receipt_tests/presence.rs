@@ -7,7 +7,7 @@ async fn own_typing_is_hidden_in_self_direct_and_group_chats() {
     let (mut worker, events, _inbox, _wa) = worker();
     let device = ME.replacen('@', ":2@", 1);
     let own_lid = "9000001@lid";
-    worker.me_lid = Some(own_lid.into());
+    worker.own.lid = Some(own_lid.into());
     for (chat, sender) in [ME, PEER, "123-456@g.us"]
         .into_iter()
         .flat_map(|chat| [ME, device.as_str(), own_lid, PEER].map(|sender| (chat, sender)))

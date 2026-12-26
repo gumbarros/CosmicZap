@@ -67,7 +67,7 @@ async fn stale_incoming_deletion_does_not_repopulate_an_unlinked_archive() {
         generation: 0,
         session: worker.account_session,
     };
-    worker.privacy_generation = 1;
+    worker.privacy.generation = 1;
     worker.archive.clear().unwrap();
     let deletion = |id: &str| {
         Arc::new(wa_events::Event::DeleteMessageForMeUpdate(
@@ -634,7 +634,7 @@ async fn stale_deletion_completion_preserves_the_current_account() {
         .archive
         .queue_message_removal(&worker.me(), CHAT, "m100")
         .unwrap();
-    worker.privacy_generation = 1;
+    worker.privacy.generation = 1;
     worker
         .handle_command(Command::MessageDeletedForMe {
             generation: 0,
@@ -871,21 +871,21 @@ fn a_deleted_group_is_no_longer_asked_for_metadata() {
     let group = "1-1@g.us";
     worker.archive.ensure_chat(group, "Group").expect("chat");
     worker.request_group_info(group, false);
-    assert_eq!(worker.group_info_queue.len(), 1);
+    assert_eq!(worker.group_info.queue.len(), 1);
 
     worker.remove_chat(group, 100, false);
-    assert!(worker.group_info_queue.is_empty());
-    assert!(!worker.group_info_requested.contains(group));
+    assert!(worker.group_info.queue.is_empty());
+    assert!(!worker.group_info.requested.contains(group));
 
     // A request already out fails afterwards and schedules a retry; once
     // due, the group is gone and nothing is asked again.
     worker.handle_failed_group(group.to_owned(), false);
-    for (due, _) in &mut worker.group_info_retry {
+    for (due, _) in &mut worker.group_info.retry {
         *due = Instant::now();
     }
     worker.pump_group_info();
-    assert!(worker.group_info_queue.is_empty());
-    assert!(worker.group_info_retry.is_empty());
+    assert!(worker.group_info.queue.is_empty());
+    assert!(worker.group_info.retry.is_empty());
 }
 
 #[tokio::test]
@@ -1051,7 +1051,10 @@ async fn a_late_star_event_does_not_cancel_the_inflight_request() {
         .archive
         .star(CHAT, "m1", now.as_secs() + 10_000)
         .unwrap();
-    worker.star_generation.insert((CHAT.into(), "m1".into()), 3);
+    worker
+        .stars
+        .generation
+        .insert((CHAT.into(), "m1".into()), 3);
     let stale = wa_events::StarUpdate::builder()
         .chat_jid(CHAT.parse().unwrap())
         .message_id("m1".into())
@@ -1067,7 +1070,8 @@ async fn a_late_star_event_does_not_cancel_the_inflight_request() {
     worker.star_update(&stale);
     assert_eq!(
         worker
-            .star_generation
+            .stars
+            .generation
             .get(&(CHAT.into(), "m1".into()))
             .copied(),
         Some(3)
@@ -1083,9 +1087,12 @@ async fn a_star_answer_from_the_previous_account_does_not_write() {
     // The request that is about to answer belongs to the account that
     // left. The next account starts its own generations at one, so the
     // generation alone cannot tell the two apart.
-    worker.star_session = 0;
-    worker.star_generation.insert((CHAT.into(), "m1".into()), 1);
-    worker.star_session = 1;
+    worker.stars.session = 0;
+    worker
+        .stars
+        .generation
+        .insert((CHAT.into(), "m1".into()), 1);
+    worker.stars.session = 1;
     worker
         .handle_command(Command::Starred {
             chat: CHAT.into(),
@@ -1113,7 +1120,7 @@ async fn a_pin_answer_from_the_previous_account_does_not_write() {
             None,
         )
         .unwrap();
-    worker.star_session = 1;
+    worker.stars.session = 1;
     worker.pin_generation.insert((CHAT.into(), "m1".into()), 1);
     worker
         .handle_command(Command::MessagePinned {
@@ -1194,7 +1201,7 @@ async fn set_pin_computes_and_persists_expiry_for_each_duration() {
                 duration: Some(duration),
                 at: AT + index as i64,
                 generation,
-                session: worker.star_session,
+                session: worker.stars.session,
                 expires_at: AT + duration.secs(),
                 result: Ok(()),
             })

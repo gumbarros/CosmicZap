@@ -111,7 +111,7 @@ async fn outgoing_preview_is_attached_and_stored_only_for_the_first_link() {
     assert!(!message.extended_text_message.is_set());
     assert!(matches!(content, Content::Text { preview: None, .. }));
     assert_eq!(thumbnail, None);
-    worker.link_previews_disabled = true;
+    worker.link_previews.disabled = true;
     let (message, _, thumbnail) = worker.compose_text(text, None, &[], Some(composed_preview()));
     assert!(!message.extended_text_message.is_set());
     assert_eq!(thumbnail, None);
@@ -120,7 +120,7 @@ async fn outgoing_preview_is_attached_and_stored_only_for_the_first_link() {
 #[tokio::test]
 async fn fetch_refused_while_disabled() {
     let (mut worker, events, _, _) = receipt_tests::worker();
-    worker.link_previews_disabled = true;
+    worker.link_previews.disabled = true;
     worker
         .handle_command(Command::FetchLinkPreview {
             url: "https://ex.com/a".into(),
@@ -130,5 +130,5 @@ async fn fetch_refused_while_disabled() {
         events.try_recv().unwrap(),
         Event::LinkPreview { preview: None, .. }
     ));
-    assert!(worker.preview_fetch.is_none());
+    assert!(worker.link_previews.fetch.is_none());
 }

@@ -11,7 +11,7 @@ impl Worker {
         id: String,
         outcome: MessageRemovalOutcome,
     ) {
-        if generation != self.privacy_generation {
+        if generation != self.privacy.generation {
             return;
         }
         self.message_removals_in_flight
@@ -131,15 +131,15 @@ impl Worker {
     pub(super) fn remove_chat(&mut self, chat: &str, through: i64, delete_media: bool) {
         // A group we left would otherwise keep being asked for metadata and
         // log a 403 or 404 for every attempt.
-        self.group_info_queue.retain(|id| id != chat);
-        self.group_info_retry.retain(|(_, id)| id != chat);
-        self.group_info_requested.remove(chat);
-        self.group_info_tries.remove(chat);
+        self.group_info.queue.retain(|id| id != chat);
+        self.group_info.retry.retain(|(_, id)| id != chat);
+        self.group_info.requested.remove(chat);
+        self.group_info.tries.remove(chat);
         self.cancel_chat_export_for(chat);
         match self.archive.remove_chat_through(chat, through, true) {
             Ok(removed) => {
-                self.pending_older.remove(chat);
-                self.late_older.retain(|late| late.chat != chat);
+                self.older.pending.remove(chat);
+                self.older.late.retain(|late| late.chat != chat);
                 self.prefetch.forget_chat(chat);
                 if delete_media {
                     self.drop_cached_media(&removed.media);
@@ -187,8 +187,8 @@ impl Worker {
             .clear_chat_through(chat, through, delete_starred)
         {
             Ok(removed) => {
-                self.pending_older.remove(chat);
-                self.late_older.retain(|late| late.chat != chat);
+                self.older.pending.remove(chat);
+                self.older.late.retain(|late| late.chat != chat);
                 self.prefetch.forget_chat(chat);
                 if delete_media {
                     self.drop_cached_media(&removed.media);
@@ -298,7 +298,7 @@ impl Worker {
         } else {
             None
         };
-        let Some(account) = self.me_pn.as_deref() else {
+        let Some(account) = self.own.pn.as_deref() else {
             self.emit(Event::Error(
                 crate::i18n::gettext(
                     self.locale,
@@ -319,7 +319,7 @@ impl Worker {
             ));
             return;
         }
-        let generation = self.privacy_generation;
+        let generation = self.privacy.generation;
         self.message_removals_in_flight
             .insert((chat.clone(), id.clone()));
         let commands = self.commands.clone();
@@ -355,7 +355,7 @@ impl Worker {
     /// Retries interrupted deletions after reconnect without relying on redelivery.
     pub(super) fn retry_message_removals(&mut self) {
         self.retry_confirmed_message_removals();
-        let Some(account) = self.me_pn.as_deref() else {
+        let Some(account) = self.own.pn.as_deref() else {
             return;
         };
         match self.archive.pending_message_removals(account) {
@@ -373,7 +373,7 @@ impl Worker {
 
     /// Replays accepted work locally even offline, without relying on redelivery.
     pub(super) fn retry_confirmed_message_removals(&mut self) {
-        let Some(account) = self.me_pn.as_deref() else {
+        let Some(account) = self.own.pn.as_deref() else {
             return;
         };
         match self.archive.confirmed_message_removals(account) {
@@ -396,7 +396,7 @@ impl Worker {
         if self.message_removal_in_flight(chat, id) {
             return true;
         }
-        let Some(account) = self.me_pn.as_deref() else {
+        let Some(account) = self.own.pn.as_deref() else {
             return false;
         };
         let canonical = self.canonical_str(chat);
@@ -433,7 +433,7 @@ impl Worker {
         }
         aliases.sort_unstable();
         aliases.dedup();
-        let account = self.me_pn.clone().or_else(|| {
+        let account = self.own.pn.clone().or_else(|| {
             self.client
                 .as_ref()
                 .and_then(|client| client.pn())
