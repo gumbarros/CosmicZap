@@ -37,6 +37,11 @@ from ZapFast but is not tested here.
 
 ## Build and install
 
+For Ubuntu 26.04 and compatible systems, download the amd64 `.deb` from
+[GitHub releases](https://github.com/gumbarros/CosmicZap/releases) and install it
+with `sudo apt install ./cosmiczap_VERSION_amd64.deb`. Release tags must match
+the application version (for example, `v0.1.0` for version `0.1.0`).
+
 You need Rust (the version in `rust-toolchain.toml` is fetched by rustup) and,
 on Pop!\_OS, Ubuntu or Debian:
 
