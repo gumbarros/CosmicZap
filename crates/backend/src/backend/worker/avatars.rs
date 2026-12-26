@@ -96,3 +96,251 @@ pub(super) fn square_picture_jpeg(image: &image::DynamicImage) -> Result<Vec<u8>
     let resized = square.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
     encode_jpeg(&resized, 85)
 }
+
+impl Worker {
+    pub(super) fn avatar_file(&self, id: &str, full: bool) -> PathBuf {
+        self.dirs.avatar_file(id, full)
+    }
+
+    /// Drops the cached pictures of a chat whose picture changed, and fetches
+    /// the new one unless it was removed.
+    pub(super) fn refresh_avatar(&mut self, id: String, removed: bool) {
+        let _ = std::fs::remove_file(self.avatar_file(&id, false));
+        let _ = std::fs::remove_file(self.avatar_file(&id, true));
+        if removed {
+            self.emit(Event::Avatar {
+                id: id.clone(),
+                full: false,
+                path: None,
+                changed: false,
+            });
+            self.emit(Event::Avatar {
+                id,
+                full: true,
+                path: None,
+                changed: false,
+            });
+        } else {
+            self.fetch_avatar(id.clone(), false, false);
+            self.fetch_avatar(id, true, false);
+        }
+    }
+
+    /// Shows a picture WhatsApp just accepted from us as the chat's own, in
+    /// both sizes, without asking the server for it back: a lookup right after
+    /// the change can still answer with the old one. The cached copies stay
+    /// fresh for [`AVATAR_FRESH`] like any fetched picture.
+    pub(super) fn show_sent_picture(&mut self, id: String, jpeg: Vec<u8>) {
+        for full in [false, true] {
+            let path = self.avatar_file(&id, full);
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, &jpeg));
+            if written.is_err() {
+                // The server has it either way.
+                let _ = std::fs::remove_file(&path);
+                self.fetch_avatar(id.clone(), full, false);
+                continue;
+            }
+            self.emit(Event::Avatar {
+                id: id.clone(),
+                full,
+                path: Some(path),
+                changed: true,
+            });
+        }
+    }
+
+    pub(super) fn fetch_avatar(&mut self, id: String, full: bool, force: bool) {
+        self.fetch_avatar_try(id, full, force, 0);
+    }
+
+    /// Fetches a picture as attempt number `attempt`, so a failure carries
+    /// the count that the retry's fallback needs.
+    pub(super) fn fetch_avatar_try(&mut self, id: String, full: bool, force: bool, attempt: u32) {
+        let path = self.avatar_file(&id, full);
+        let metadata = std::fs::metadata(&path).ok();
+        let age = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.elapsed().ok());
+        if !avatar_lookup_due(age, force) {
+            let path = metadata
+                .is_some_and(|metadata| metadata.len() > 0)
+                .then_some(path);
+            self.emit(Event::Avatar {
+                id,
+                full,
+                path,
+                changed: false,
+            });
+            return;
+        }
+        // An older picture shows at once, and through a lookup that fails:
+        // the initials are for people without one (#661).
+        if let Some(path) = last_avatar(&path) {
+            self.emit(Event::Avatar {
+                id: id.clone(),
+                full,
+                path: Some(path),
+                changed: false,
+            });
+        }
+        if id.ends_with("@newsletter") {
+            self.fetch_channel_avatar(id, full, force, attempt);
+            return;
+        }
+        // Try both of our ids for our profile picture.
+        let candidates: Vec<Jid> = if self.is_me(&id) || id == self.me() {
+            [self.me_pn.clone(), self.me_lid.clone()]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| Self::jid_of(&id))
+                .collect()
+        } else {
+            Self::jid_of(&id).into_iter().collect()
+        };
+        if candidates.is_empty() {
+            let path = last_avatar(&path);
+            self.emit(Event::Avatar {
+                id,
+                full,
+                path,
+                changed: false,
+            });
+            return;
+        }
+        let connected = self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.is_socket_connected());
+        let Some(client) = self.client.clone().filter(|_| connected) else {
+            // Defer profile-picture lookup until connected, keeping a forced
+            // lookup forced and its failure count across the wait.
+            let pending = self.pending_avatars.entry((id, full)).or_default();
+            pending.attempts = pending.attempts.max(attempt);
+            pending.force |= force;
+            return;
+        };
+        let commands = self.commands.clone();
+        let community = self.archive.is_community(&id);
+        tokio::spawn(async move {
+            let fetched = async {
+                let mut picture = None;
+                let mut failed = false;
+                'lookup: for jid in &candidates {
+                    for preview in [!full, false] {
+                        let target = if community {
+                            whatsapp_rust::ProfilePictureTarget::Community(jid)
+                        } else if jid.is_group() {
+                            whatsapp_rust::ProfilePictureTarget::Group(jid)
+                        } else {
+                            whatsapp_rust::ProfilePictureTarget::Contact(jid)
+                        };
+                        let size = if preview {
+                            whatsapp_rust::ProfilePictureType::Preview
+                        } else {
+                            whatsapp_rust::ProfilePictureType::Full
+                        };
+                        let request = whatsapp_rust::ProfilePictureRequest::new(target, size);
+                        match client
+                            .pictures()
+                            .lookup(request)
+                            .await
+                            .map(|lookup| lookup.into_found())
+                        {
+                            Ok(Some(found)) => {
+                                picture = Some(found);
+                                break 'lookup;
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                log::debug!("picture lookup failed: {error}");
+                                failed = true;
+                            }
+                        }
+                    }
+                }
+                let Some(picture) = picture else {
+                    return if failed {
+                        Err("lookup failed".to_owned())
+                    } else {
+                        Ok(None)
+                    };
+                };
+                download_avatar(picture.url, path)
+                    .await
+                    .map(|(path, changed)| Some((path, changed)))
+            }
+            .await;
+            match fetched {
+                Ok(found) => {
+                    let (path, changed) = match found {
+                        Some((path, changed)) => (Some(path), changed),
+                        None => (None, false),
+                    };
+                    let _ = commands.send(Command::AvatarFetched {
+                        id,
+                        full,
+                        path,
+                        changed,
+                    });
+                }
+                Err(error) => {
+                    log::debug!("no picture for {id} yet: {error}");
+                    let _ = commands.send(Command::AvatarFailed {
+                        id,
+                        full,
+                        force,
+                        attempt,
+                    });
+                }
+            }
+        });
+    }
+
+    /// Records a failed lookup. The count is kept across retries, so the
+    /// fallback in [`Self::retry_pending_avatars`] is reached and the asking
+    /// stops.
+    pub(super) fn avatar_failed(&mut self, id: String, full: bool, force: bool, attempt: u32) {
+        let pending = self.pending_avatars.entry((id, full)).or_default();
+        pending.attempts = pending.attempts.max(attempt + 1);
+        pending.force |= force;
+    }
+
+    /// Retries deferred or failed profile-picture requests.
+    pub(super) fn retry_avatars(&mut self) {
+        if !self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.is_socket_connected())
+        {
+            return;
+        }
+        self.retry_pending_avatars();
+    }
+
+    /// Asks again for every picture held for the connection, once the link
+    /// is up.
+    pub(super) fn retry_pending_avatars(&mut self) {
+        let due: Vec<(String, bool)> = self.pending_avatars.keys().cloned().collect();
+        for (id, full) in due {
+            let pending = self
+                .pending_avatars
+                .remove(&(id.clone(), full))
+                .unwrap_or_default();
+            if pending.attempts >= 3 {
+                let path = last_avatar(&self.avatar_file(&id, full));
+                self.emit(Event::Avatar {
+                    id,
+                    full,
+                    path,
+                    changed: false,
+                });
+                continue;
+            }
+            self.fetch_avatar_try(id, full, pending.force, pending.attempts);
+        }
+    }
+}

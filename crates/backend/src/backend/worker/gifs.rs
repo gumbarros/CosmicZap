@@ -238,3 +238,76 @@ pub(super) fn gif_next_offset(
     (count > 0 && next <= max && total.map_or(count >= 24, |total| (next as u64) < total))
         .then_some(next)
 }
+
+impl Worker {
+    /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
+    pub(super) fn send_gif(
+        &mut self,
+        chat: ChatId,
+        gif: Gif,
+        quoting: Option<crate::model::ReplyTarget>,
+    ) {
+        let quote = match self.quote_target(&chat, quoting.as_ref()) {
+            Ok(quote) => quote,
+            Err(reason) => {
+                self.refuse(chat, quoting, Unsent::Gif, reason);
+                return;
+            }
+        };
+        let Some(client) = self.connected_client() else {
+            self.refuse(chat, quoting, Unsent::Gif, Refusal::Offline);
+            return;
+        };
+        let commands = self.commands.clone();
+        let dir = self.dirs.media_cache_dir();
+        let me = self.me();
+        let locale = self.locale;
+
+        tokio::spawn(async move {
+            let outcome = async {
+                let url = gif.mp4.clone();
+                let bytes = tokio::task::spawn_blocking(move || {
+                    crate::proxy::agent()
+                        .get(&url)
+                        .call()
+                        .and_then(|mut response| response.body_mut().read_to_vec())
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())??;
+                let mut prepared =
+                    prepare_media(&client, bytes, "video/mp4", None, true, None).await?;
+                if let Content::Video { media, .. } = &mut prepared.content {
+                    media.width = Some(gif.width);
+                    media.height = Some(gif.height);
+                }
+                if let Some(video) = prepared.message.video_message.as_option_mut() {
+                    video.width = Some(gif.width);
+                    video.height = Some(gif.height);
+                }
+                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+            }
+            .await;
+            match outcome {
+                Ok((row, raw)) => {
+                    let _ = commands.send(Command::Outbound {
+                        chat,
+                        row: Box::new(row),
+                        raw,
+                        turn: None,
+                    });
+                }
+                Err(error) => {
+                    let _ = commands.send(Command::Sent {
+                        chat,
+                        id: String::new(),
+                        error: Some(
+                            crate::i18n::gettext(locale, "Could not send the GIF: {error}")
+                                .replace("{error}", &failure_text(locale, &error.to_string())),
+                        ),
+                    });
+                }
+            }
+        });
+    }
+}
