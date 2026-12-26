@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-archive"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "cosmiczap-engine",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-backend"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-calls"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "image",
  "log",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-i18n"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "fastframe-i18n",
  "icu_properties",
@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-media"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cosmiczap-engine",
  "fastframe-audio",
@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-messages"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cosmiczap-model",
  "reqwest",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-model"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cosmiczap-engine",
  "cosmiczap-i18n",
@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-net"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
