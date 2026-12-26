@@ -97,8 +97,17 @@ pub fn window_settings(settings: &settings::Settings) -> window::Settings {
         .map_or(Size::new(1100.0, 760.0), |[width, height]| {
             Size::new(width, height)
         });
+    // The desktop knows a window by this: without it, one opened again is not
+    // the application pinned to the dock.
+    let platform_specific = window::settings::PlatformSpecific {
+        application_id: APP_ID.to_owned(),
+        ..Default::default()
+    };
     window::Settings {
         size,
+        platform_specific,
+        // Asked for later, the blur misses the first frame.
+        blur: cosmic::theme::active().transparent,
         min_size: Some(Size::new(360.0, 420.0)),
         maximized: settings.window_maximized,
         decorations: false,
@@ -304,5 +313,11 @@ mod tests {
     #[test]
     fn a_window_opened_again_is_see_through_like_the_first() {
         assert!(window_settings(&settings::Settings::default()).transparent);
+    }
+
+    #[test]
+    fn a_window_opened_again_is_still_the_pinned_application() {
+        let window = window_settings(&settings::Settings::default());
+        assert_eq!(window.platform_specific.application_id, APP_ID);
     }
 }
