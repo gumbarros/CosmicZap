@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn poll() -> wa::message::PollCreationMessage {

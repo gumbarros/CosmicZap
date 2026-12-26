@@ -1,4 +1,3 @@
-
 #[test]
 fn an_admin_revoke_names_a_member_by_privacy_id_in_a_lid_group() {
     use super::{AddressingMode, Jid, keyed_participant};

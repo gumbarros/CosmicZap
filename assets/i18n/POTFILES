@@ -25,6 +25,8 @@ crates/backend/src/backend/worker.rs
 crates/backend/src/backend/worker/calls.rs
 crates/backend/src/backend/worker/chat_export.rs
 crates/backend/src/backend/worker/device_store.rs
+crates/backend/src/backend/worker/failures.rs
+crates/backend/src/backend/worker/gifs.rs
 crates/backend/src/backend/worker/group_invites.rs
 crates/backend/src/backend/worker/interactive/replies.rs
 crates/backend/src/backend/worker/new_group.rs

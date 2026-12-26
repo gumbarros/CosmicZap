@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn stored(worker: &Worker, path: &Path) -> Message {

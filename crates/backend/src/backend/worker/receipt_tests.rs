@@ -1,4 +1,3 @@
-
 pub(super) use super::fixture::worker;
 use super::*;
 use crate::model::{Content, Delivery, Message};

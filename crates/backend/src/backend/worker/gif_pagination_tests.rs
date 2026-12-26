@@ -1,4 +1,3 @@
-
 use super::gif_next_offset;
 #[test]
 fn pages_use_raw_counts_and_stop_at_the_end_or_api_limit() {

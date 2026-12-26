@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::model::{InteractiveCard, MediaState, Motion};
 
