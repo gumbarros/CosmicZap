@@ -1,6 +1,7 @@
 //! What the window shows, and where.
 
 pub mod accounts;
+mod announcements;
 pub mod call;
 pub mod calls;
 pub mod camera;
@@ -90,6 +91,14 @@ pub fn dialog(model: &Model) -> Option<Element<'_>> {
 }
 
 pub fn view(model: &Model) -> Element<'_> {
+    widget::column::with_children([
+        announcements::view(model.app.announcer.regions()),
+        content(model),
+    ])
+    .into()
+}
+
+fn content(model: &Model) -> Element<'_> {
     let app = &model.app;
     // Locked, nothing else is drawn: no list, no messages, no toasts.
     if app.app_lock.is_locked() {

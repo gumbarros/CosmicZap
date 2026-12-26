@@ -21,7 +21,6 @@ pub use cosmiczap_engine::call_diag;
 pub mod call_tones;
 pub mod calls;
 pub mod camera;
-pub mod caret;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod diagnostics;
@@ -31,9 +30,7 @@ pub mod geo;
 pub mod group_admin;
 pub mod i18n;
 pub use cosmiczap_engine::identity;
-pub mod image_cache;
 pub mod image_preview;
-pub mod ime;
 pub mod lottie;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -42,7 +39,6 @@ pub mod media_pause;
 pub mod mentions;
 pub mod model;
 pub use cosmiczap_engine::list_nav;
-pub mod motion;
 pub mod nav;
 pub mod new_group;
 pub mod notify;
@@ -50,7 +46,6 @@ pub mod opener;
 pub mod paths;
 pub mod privacy;
 pub mod proxy;
-pub mod qr;
 pub mod safety;
 pub mod settings;
 pub mod single_instance;
@@ -72,6 +67,6 @@ pub use cosmiczap_engine::voice;
 pub mod wallpaper;
 
 /// Pixel formats shared by the existing media decoders and palette.
-pub use egui::Color32;
+pub use theme::Color32;
 
 pub use image::RgbaImage;

@@ -87,19 +87,22 @@ fn report_caret(model: &Model) {
     App::set_composer_selection(&model.host, anchor, caret);
 }
 
+fn move_caret(content: &mut Content, text: &str, anchor: usize, caret: usize) {
+    content.move_to(Cursor {
+        position: position(text, caret),
+        selection: (anchor != caret).then(|| position(text, anchor)),
+    });
+}
+
 fn set_text(model: &mut Model, text: &str, anchor: usize, caret: usize) {
     model.composer = Content::with_text(text);
-    let selection = (anchor != caret).then(|| position(text, anchor));
-    model.composer.move_to(Cursor {
-        position: position(text, caret),
-        selection,
-    });
+    move_caret(&mut model.composer, text, anchor, caret);
     text.clone_into(&mut model.composer_text);
 }
 
 // --- undo ----------------------------------------------------------------
 
-type Owner = (AccountId, Option<ChatId>, Option<String>);
+type Owner = (AccountId, Option<ChatId>, Option<String>, u64);
 
 /// Earlier and undone states of one draft. A chat, or a message being
 /// edited, never undoes into another's text.
@@ -115,18 +118,21 @@ pub struct History {
 impl History {
     const MOST: usize = 200;
 
-    fn claim(&mut self, app: &App) {
+    fn claim(&mut self, app: &App) -> bool {
         let owner = (
             app.account().id.clone(),
             app.open_chat.clone(),
             app.editing.clone(),
+            app.composer_undo_epoch(),
         );
-        if self.owner.as_ref() != Some(&owner) {
-            *self = Self {
-                owner: Some(owner),
-                ..Self::default()
-            };
+        if self.owner.as_ref() == Some(&owner) {
+            return true;
         }
+        *self = Self {
+            owner: Some(owner),
+            ..Self::default()
+        };
+        false
     }
 
     fn record(&mut self, text: &str, caret: usize, typing: bool) {
@@ -456,17 +462,16 @@ pub fn paste() -> Message {
 }
 
 fn take_paste(model: &mut Model, pasted: Option<Pasted>) {
-    let ctx = &model.host;
     match pasted {
         Some(Pasted::Files(paths)) => {
-            model.app.host_stage_files(ctx, paths);
+            model.app.host_stage_files(paths);
         }
         Some(Pasted::Picture(bytes)) => {
-            model.app.host_stage_picture(ctx, &bytes);
+            model.app.host_stage_picture(&bytes);
         }
         Some(Pasted::Text(text)) => insert(model, &text),
         None => {
-            if let Some(text) = model.app.host_paste(ctx) {
+            if let Some(text) = model.app.host_paste() {
                 insert(model, &text);
             }
         }
@@ -1269,15 +1274,27 @@ fn recording(model: &Model) -> Element<'_> {
 // --- after a frame -------------------------------------------------------
 
 pub fn settle(model: &mut Model) -> Task {
+    let selection_change = App::take_composer_selection_change(&model.host);
+    let same_draft = model.history.claim(&model.app);
     if model.app.composer != model.composer_text {
         // The core changed the draft: another chat, a send, an emoji.
-        model.history.claim(&model.app);
-        let before = caret(model);
-        model.history.record(&model.composer_text, before, false);
+        if same_draft {
+            let before = caret(model);
+            model.history.record(&model.composer_text, before, false);
+        }
         let text = model.app.composer.clone();
         let end = text.chars().count();
         let (anchor, caret) = App::composer_selection(&model.host).unwrap_or((end, end));
         set_text(model, &text, anchor.min(end), caret.min(end));
+        report_caret(model);
+    } else if let Some((anchor, caret)) = selection_change {
+        let end = model.composer_text.chars().count();
+        move_caret(
+            &mut model.composer,
+            &model.composer_text,
+            anchor.min(end),
+            caret.min(end),
+        );
         report_caret(model);
     }
     let app = &mut model.app;
@@ -1342,6 +1359,30 @@ mod tests {
         assert_eq!(undone, Some((String::new(), 0)));
         let redone = history.step((String::new(), 0), true);
         assert_eq!(redone, Some(("ab".into(), 2)));
+    }
+
+    #[test]
+    fn changing_the_chat_clears_the_previous_drafts_undo_history() {
+        use cosmiczap_core::{app::host::Host, backend::Waker, paths::AppDirs, settings::Settings};
+
+        let dirs = AppDirs::under(
+            &std::env::temp_dir().join(format!("cosmiczap-composer-test-{}", std::process::id())),
+        );
+        let (app, _) = App::headless(dirs, Settings::default());
+        let host = Host::new(&Waker::default(), |_| {});
+        let (wake, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut model = Model::new(app, host, wake);
+        model.app.open_chat = Some("first".into());
+        model.app.composer = "first draft".into();
+        let _ = settle(&mut model);
+        model.history.record("earlier edit", 0, false);
+
+        model.app.open_chat = Some("second".into());
+        model.app.composer = "second draft".into();
+        let _ = settle(&mut model);
+        step_history(&mut model, false);
+
+        assert_eq!(model.app.composer, "second draft");
     }
 
     #[test]

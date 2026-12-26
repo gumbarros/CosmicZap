@@ -43,11 +43,11 @@ pub fn set_window_transparent(transparent: bool) {
 /// The colour a frame clears to: `window`, made opaque on an opaque window,
 /// where alpha would leave the last frame's pixels behind (a theme with
 /// alpha chosen while the window is open, until the next one is made).
-pub fn clear_color(window: egui::Color32) -> egui::Color32 {
+pub fn clear_color(window: crate::theme::Color32) -> crate::theme::Color32 {
     if WINDOW_TRANSPARENT.load(Ordering::Relaxed) {
         window
     } else {
-        egui::Color32::from_rgb(window.r(), window.g(), window.b())
+        crate::theme::Color32::from_rgb(window.r(), window.g(), window.b())
     }
 }
 
@@ -135,7 +135,7 @@ mod tests {
             transparent_window(false, true),
             cfg!(any(target_os = "macos", target_os = "linux"))
         );
-        let glass = egui::Color32::from_rgba_premultiplied(0, 0, 0, 0);
+        let glass = crate::theme::Color32::from_rgba_premultiplied(0, 0, 0, 0);
         set_window_transparent(false);
         assert_eq!(clear_color(glass).a(), 255);
         set_window_transparent(true);

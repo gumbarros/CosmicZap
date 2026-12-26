@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{App, CALL_FAREWELL, notification_sound};
+use super::{App, CALL_FAREWELL, Host, WindowCommand, notification_sound};
 use crate::backend::{Backend, Command};
 use crate::call_tones::Tone;
 use crate::calls::{CallPhase, CallUpdate};
@@ -216,10 +216,10 @@ impl App {
 
     /// Takes the window in or out of full screen for the call surface. Only
     /// the window moves; the call is not touched.
-    fn set_call_fullscreen(&mut self, ctx: &egui::Context, fullscreen: bool) {
+    fn set_call_fullscreen(&mut self, ctx: &Host, fullscreen: bool) {
         if self.call_fullscreen != fullscreen {
             self.call_fullscreen = fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            ctx.send_window_command(WindowCommand::Fullscreen(fullscreen));
         }
     }
 
@@ -238,10 +238,7 @@ impl App {
     fn drop_call_frames(&mut self) {
         self.call_local_frame = None;
         self.call_remote_frame = None;
-        self.call_local_texture = None;
-        self.call_remote_texture = None;
         self.call_member_frames.clear();
-        self.call_member_textures.clear();
     }
 
     /// A video call's newest pictures, from the account the call is on.
@@ -344,8 +341,6 @@ impl App {
             .map(|person| person.id.as_str())
             .collect();
         self.call_member_frames
-            .retain(|member, _| sending.contains(&member.as_str()));
-        self.call_member_textures
             .retain(|member, _| sending.contains(&member.as_str()));
         self.call = Some(update);
         self.call_account = Some(account);
@@ -701,7 +696,7 @@ impl App {
     /// Per-frame upkeep: the farewell's end, a placing call that never heard
     /// back, full screen following the surface, the running timer, and the
     /// call's tone.
-    pub fn tick_call(&mut self, ctx: &egui::Context) {
+    pub(super) fn tick_call(&mut self, ctx: &Host) {
         let now = Instant::now();
         if self.call_surface_until.is_some_and(|until| now >= until) {
             self.call_surface_until = None;
@@ -740,7 +735,7 @@ impl App {
 
     /// Applies the actions the call surface and the chat header push.
     /// Returns the action back when it is not a call action.
-    pub fn apply_call_action(&mut self, action: Action, ctx: &egui::Context) -> Option<Action> {
+    pub(super) fn apply_call_action(&mut self, action: Action, ctx: &Host) -> Option<Action> {
         match action {
             Action::StartCall(chat) | Action::StartVideoCall(chat) if self.call_live() => {
                 let _ = chat;
@@ -844,11 +839,10 @@ impl App {
                     self.open_message_menu = None;
                     self.picker = None;
                     self.reaction_target = None;
-                    self.reaction_anchor = None;
                     self.call_device_menu_open = false;
                     ctx.request_repaint();
                 } else if self.call_account.as_ref() == Some(&self.account().id) {
-                    self.apply(Action::OpenLockedFolder, ctx);
+                    self.apply_frame_action(Action::OpenLockedFolder, ctx);
                 }
             }
             Action::ReturnToCall => {}
@@ -985,7 +979,7 @@ mod tests {
     fn a_call_that_ends_says_how_then_goes() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.handle_call_update(update(1, CallPhase::Active));
         app.apply(Action::LeaveCallSurface, &ctx);
         app.handle_call_update(ended(1, CallOutcome::Answered));
@@ -1013,7 +1007,7 @@ mod tests {
     fn stepping_away_and_full_screen_leave_the_call_alone() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.handle_call_update(update(1, CallPhase::Active));
         app.apply(Action::LeaveCallSurface, &ctx);
         assert!(app.call_surface_hidden);
@@ -1044,7 +1038,7 @@ mod tests {
     fn a_call_that_ends_puts_the_window_back_out_of_full_screen() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.handle_call_update(update(1, CallPhase::Active));
         app.apply(Action::ToggleCallFullscreen, &ctx);
         app.handle_call_update(ended(1, CallOutcome::Answered));
@@ -1068,7 +1062,7 @@ mod tests {
     fn a_locked_chat_says_nothing_on_a_call_until_its_folder_opens() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.chats[0].locked = true;
         app.settings.set_chat_lock_code(Some("test-code"));
         app.handle_call_update(update(1, CallPhase::Incoming));
@@ -1187,7 +1181,7 @@ mod tests {
         let _off = crate::calls::override_group_calls(false);
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::OpenUrl("https://call.whatsapp.com/video/AbCdEf1234567890".to_owned()),
             &ctx,
@@ -1209,7 +1203,7 @@ mod tests {
         let (mut app, mut commands) = app(directory.path());
         let proxy = [1; 32];
         app.proxy_for_calls = Some(Some(proxy));
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
 
         app.apply(Action::StartVideoCall(ADA.into()), &ctx);
         assert!(self::sent(&mut commands).is_empty());
@@ -1278,7 +1272,7 @@ mod tests {
     fn placing_a_call_rechecks_the_proxy_when_the_warning_is_open() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let old_proxy = [1; 32];
         let new_proxy = [2; 32];
         app.proxy_for_calls = Some(Some(old_proxy));
@@ -1313,7 +1307,7 @@ mod tests {
         let _on = crate::calls::override_group_calls(true);
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         // Clicking the link only asks: the microphone stays off until the
         // reader says to join.
         app.apply(
@@ -1404,7 +1398,7 @@ mod tests {
         let proxy = [1; 32];
         let other_proxy = [2; 32];
         app.proxy_for_calls = Some(Some(proxy));
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.handle_call_update(update(1, CallPhase::Incoming));
         let _ = sent(&mut commands);
         app.apply(Action::AnswerCall, &ctx);
@@ -1469,7 +1463,7 @@ mod tests {
     fn accept_is_sent_once_per_call() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let answers = |commands: Vec<Command>| {
             commands
                 .into_iter()
@@ -1499,7 +1493,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut first) = app(directory.path());
         let mut second = second_account(&mut app);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         // The second account rings while the first is on screen.
         app.active = 1;
         app.handle_call_update(update(1, CallPhase::Incoming));
@@ -1545,7 +1539,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut first) = app(directory.path());
         let mut second = second_account(&mut app);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.handle_call_update(update(1, CallPhase::Active));
         app.active = 1;
         app.handle_call_update(update(2, CallPhase::Incoming));
@@ -1587,7 +1581,7 @@ mod tests {
         commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
         video: bool,
     ) -> (u64, Arc<AtomicBool>) {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let action = if video {
             Action::StartVideoCall(ADA.into())
         } else {
@@ -1618,7 +1612,7 @@ mod tests {
     fn a_groups_call_button_starts_a_group_call() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "120363000000000009@g.us";
         app.apply(Action::StartVideoCall(group.into()), &ctx);
         let sent = sent(&mut commands);
@@ -1651,7 +1645,7 @@ mod tests {
     fn a_call_shows_connecting_the_moment_its_button_is_pressed() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (generation, _) = press_call(&mut app, &mut commands, true);
         // In the same apply, before the worker has said anything.
         let call = app.call.clone().expect("the call is on screen at once");
@@ -1723,7 +1717,7 @@ mod tests {
     fn hanging_up_while_connecting_never_rings_the_peer() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (generation, cancel) = press_call(&mut app, &mut commands, false);
         app.apply(Action::HangupCall, &ctx);
         assert!(
@@ -1754,7 +1748,7 @@ mod tests {
     fn hanging_up_a_ringing_call_ends_it_at_once() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (generation, _) = press_call(&mut app, &mut commands, false);
         app.handle_call_update(outgoing(generation, CallPhase::Ringing));
         app.apply(Action::HangupCall, &ctx);
@@ -1770,7 +1764,7 @@ mod tests {
     fn a_call_that_cannot_be_placed_says_so_and_goes() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (generation, _) = press_call(&mut app, &mut commands, false);
         app.handle_call_update(outgoing(generation, CallPhase::Placing).not_placed());
         let call = app.call.clone().unwrap();
@@ -1790,7 +1784,7 @@ mod tests {
     fn a_call_the_worker_never_answers_for_does_not_stay_connecting() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (_, cancel) = press_call(&mut app, &mut commands, false);
         app.call_placed = Some(Instant::now() - PLACING_TIMEOUT);
         app.tick_call(&ctx);
@@ -1831,7 +1825,7 @@ mod tests {
     fn declining_a_call_silences_it_and_takes_it_down_at_once() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.handle_call_update(update(1, CallPhase::Incoming));
         app.apply(Action::DeclineCall, &ctx);
         assert!(
@@ -1878,7 +1872,7 @@ mod tests {
     fn return_to_call_preserves_identity_duration_and_media_state_across_switches() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = app(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let started = Instant::now() - Duration::from_secs(42);
         let mut active = update(7, CallPhase::Active);
         active.video = true;

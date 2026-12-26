@@ -460,18 +460,25 @@ pub fn wallpaper(model: &Model) -> Element<'_> {
         rows = rows.push(action(model, "Remove image", Action::RemoveWallpaperImage));
     }
     let wallpaper = app.wallpaper();
-    let preview: Element<'_> = if let Some(path) = &app.account().settings.wallpaper_image {
-        widget::image(widget::image::Handle::from_path(path))
+    let preview: Element<'_> = if let Some(image) = model.wallpaper_image() {
+        widget::image(image)
             .width(Length::Fill)
             .height(220)
             .content_fit(cosmic::iced::ContentFit::Cover)
             .into()
     } else if wallpaper.doodles {
+        let ink = look::color(cosmiczap_core::wallpaper::doodle_ink(wallpaper.color));
         widget::svg(widget::svg::Handle::from_memory(
-            include_bytes!("../../../../assets/wallpaper.svg").as_slice(),
+            cosmiczap_core::wallpaper::DEFAULT_SVG,
         ))
         .height(220)
         .width(Length::Fill)
+        .opacity(ink.a)
+        .class(cosmic::theme::Svg::custom(move |_| {
+            cosmic::iced::widget::svg::Style {
+                color: Some(cosmic::iced::Color { a: 1.0, ..ink }),
+            }
+        }))
         .into()
     } else {
         widget::space().height(220).into()

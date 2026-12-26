@@ -89,7 +89,7 @@ pub fn edit_task(
 
 pub struct Model {
     pub app: App,
-    /// The core's clocks and focus requests. Never painted.
+    /// The core's window clock, composer selection and frame commands.
     pub host: Host,
     pub wake: UnboundedSender<Duration>,
     pub(crate) animations: crate::views::message::Animations,
@@ -142,6 +142,8 @@ pub struct Frame {
     pub source: std::sync::Weak<cosmiczap_core::RgbaImage>,
     pub handle: widget::image::Handle,
 }
+
+const WALLPAPER_FRAME: &str = "chat-wallpaper";
 
 impl Model {
     pub fn new(app: App, host: Host, wake: UnboundedSender<Duration>) -> Self {
@@ -274,6 +276,20 @@ impl Model {
 
     pub fn narrow(&self) -> bool {
         self.size.width < crate::NARROW
+    }
+
+    pub fn sync_wallpaper(&mut self) {
+        if let Some(ready) = self.app.wallpaper().image {
+            self.keep_frame(WALLPAPER_FRAME, &ready.pixels);
+        } else {
+            self.frames.remove(WALLPAPER_FRAME);
+        }
+    }
+
+    pub fn wallpaper_image(&self) -> Option<widget::image::Handle> {
+        self.frames
+            .get(WALLPAPER_FRAME)
+            .map(|frame| frame.handle.clone())
     }
 
     /// Keeps a drawn picture for a frame of pixels, uploading it only when

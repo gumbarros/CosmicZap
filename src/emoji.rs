@@ -1,21 +1,8 @@
-//! Colour emoji in the platform's own style, from fastframe-emoji: Apple
-//! Color Emoji on macOS, Segoe UI Emoji on Windows, the desktop's emoji font
-//! on Linux, and the bundled Noto Color Emoji for whatever they lack (the
-//! country flags Segoe UI Emoji has none of, or a desktop without an emoji
-//! font).
-//!
-//! Layout replaces each emoji sequence with a transparent placeholder, and
-//! its picture is painted over it. New pictures are drawn on a worker
-//! thread, so a picker full of unseen emoji never stalls a frame; tests and
-//! demo builds draw them inside the frame so every screenshot shows them.
-//! These wrappers install CosmicZap's choice before the first use.
+//! Bundled emoji, picker entries, and emoji-only message detection.
 
-use egui::text::LayoutJob;
-use egui::{Pos2, Rect, TextFormat};
+use unicode_segmentation::UnicodeSegmentation as _;
 
-pub use fastframe_emoji::{PLACEHOLDER, only_emoji};
-
-/// Noto Color Emoji, behind the platform's font.
+/// The shipped Noto Color Emoji font.
 pub const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji.ttf");
 
 /// The newest emoji version the bundled font draws in full (Noto Color
@@ -24,9 +11,7 @@ pub const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji.ttf");
 const BUNDLED_VERSION: emojis::EmojiVersion = emojis::EmojiVersion::new(18, 0);
 
 /// Whether CosmicZap offers this emoji in its pickers and completions. The
-/// bundled font is asked last on every platform, so an emoji it draws has a
-/// picture everywhere; one the `emojis` list knows before the font does
-/// would show as an empty box, so it is left out.
+/// catalogue only includes emoji from versions covered by the bundled font.
 pub fn offered(emoji: &emojis::Emoji) -> bool {
     emoji.emoji_version() <= BUNDLED_VERSION
 }
@@ -42,128 +27,83 @@ pub fn lookup(text: &str) -> Option<&'static emojis::Emoji> {
     emojis::get(text).filter(|emoji| offered(emoji))
 }
 
-fn setup() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        fastframe_emoji::EmojiSetup::default()
-            .bundled(BUNDLED)
-            .synchronous(cfg!(any(test, feature = "demo")))
-            .install();
-    });
-}
-
-/// Whether a colour emoji font is available.
+/// Whether the bundled colour emoji face can be read.
 pub fn available() -> bool {
-    setup();
-    fastframe_emoji::available()
+    skrifa::FontRef::new(BUNDLED).is_ok()
 }
 
-/// Finds and maps the emoji fonts before the first frame needs them.
-pub fn warm_up() {
-    setup();
-    fastframe_emoji::warm_up();
+/// How many emoji a message holds when all other grapheme clusters are spaces.
+pub fn only_emoji(text: &str) -> Option<usize> {
+    let mut count = 0;
+    for cluster in text.graphemes(true) {
+        if is_emoji(cluster) {
+            count += 1;
+        } else if !cluster.trim().is_empty() {
+            return None;
+        }
+    }
+    (count > 0).then_some(count)
 }
 
-/// The egui plugin that colours the emoji in every other text: labels,
-/// buttons, menus, tooltips and text fields. It leaves the placeholders
-/// `append` lays out and the glyphs `editor_job` hides to the paint calls
-/// below, so message bodies keep their selectable, copyable placeholders.
-pub fn plugin() -> fastframe_emoji::EmojiPlugin {
-    setup();
-    fastframe_emoji::EmojiPlugin::default()
+// Presentation rules adapted from fastframe-emoji v0.20.0 by Carmine Paolino.
+// MIT license in theme/palettes/LICENSE.
+/// Whether a grapheme cluster is drawn as an emoji picture.
+#[must_use]
+fn is_emoji(cluster: &str) -> bool {
+    let Some(first) = cluster.chars().next() else {
+        return false;
+    };
+    if (first as u32) < 0xA9 {
+        // Digits, `#`, and `*` are emoji only in keycap sequences.
+        return cluster.contains('\u{20E3}');
+    }
+    if is_presentation(first) {
+        return true;
+    }
+    // Variation selectors, emoji modifiers, and joiners can request emoji
+    // presentation. Writing systems that use joiners stay text.
+    let capable = matches!(first, '\u{A9}' | '\u{AE}')
+        || ('\u{2000}'..='\u{33FF}').contains(&first)
+        || ('\u{1F000}'..='\u{1FAFF}').contains(&first);
+    capable
+        && cluster
+            .chars()
+            .any(|c| matches!(c, '\u{FE0F}' | '\u{20E3}' | '\u{200D}') || is_skin_tone(c))
 }
 
-/// Queues pictures to be drawn off the interface thread before a frame shows
-/// them: the first page of a picker as it opens.
-pub fn prewarm<'a>(ctx: &egui::Context, clusters: impl IntoIterator<Item = &'a str>) {
-    setup();
-    fastframe_emoji::prewarm(ctx, clusters);
+fn is_skin_tone(c: char) -> bool {
+    ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
 }
 
-/// Appends text with placeholders and records their emoji sequences.
-pub fn append(
-    ui: &egui::Ui,
-    job: &mut LayoutJob,
-    placements: &mut Vec<String>,
-    text: &str,
-    format: &TextFormat,
-) -> usize {
-    setup();
-    fastframe_emoji::append(ui, job, placements, text, format)
-}
-
-/// Paints one emoji over `rect`, or its text when no font draws it.
-pub fn paint_cluster(ui: &egui::Ui, cluster: &str, rect: Rect) {
-    setup();
-    fastframe_emoji::paint_cluster(ui, cluster, rect);
-}
-
-/// Builds an editor layout without changing character offsets. Emoji glyphs
-/// are transparent and returned for painting over.
-pub fn editor_job(
-    text: &str,
-    format: &egui::TextFormat,
-) -> (egui::text::LayoutJob, Vec<(usize, usize, String)>) {
-    setup();
-    fastframe_emoji::editor_job(text, format)
-}
-
-/// Paints the emoji over a galley's placeholders.
-pub fn paint(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, placements: &[String]) {
-    setup();
-    fastframe_emoji::paint(ui, galley, origin, placements);
+/// Characters with default emoji presentation in Unicode data.
+fn is_presentation(c: char) -> bool {
+    let code = c as u32;
+    if (0x1F000..=0x1FAFF).contains(&code) {
+        return !matches!(
+            code,
+            0x1F170 | 0x1F171 | 0x1F17E | 0x1F17F | 0x1F202 | 0x1F237
+        );
+    }
+    matches!(
+        code,
+        0x231A | 0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD | 0x25FE | 0x2614 | 0x2615
+            | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA | 0x26AB | 0x26BD | 0x26BE
+            | 0x26C4 | 0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2 | 0x26F3 | 0x26F5 | 0x26FA
+            | 0x26FD | 0x2705 | 0x270A | 0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755
+            | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B | 0x2B1C | 0x2B50 | 0x2B55
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The bundled font alone, as a Mac or Windows machine falls back to it.
-    fn bundled() -> fastframe_emoji::Emoji {
-        fastframe_emoji::EmojiSetup::default()
-            .system(false)
-            .bundled(BUNDLED)
-            .load()
-    }
-
     #[test]
-    fn the_bundled_font_renders_colour_emoji() {
-        let picture = bundled().render("\u{1F600}", 72).expect("grinning face");
-        assert_eq!(picture.size[1], 72);
-        assert!(picture.has_colour());
-    }
-
-    #[test]
-    fn the_bundled_font_joins_sequences() {
-        let emoji = bundled();
-        for sequence in ["🇩🇪", "👍🏽", "👨‍👩‍👧", "#️⃣", "🏳️‍🌈"]
-        {
-            let joined = emoji.render(sequence, 72).expect("a picture");
-            let first: String = sequence.chars().take(1).collect();
-            assert_ne!(
-                Some(joined),
-                emoji.render(&first, 72),
-                "{sequence} fell back to its first part"
-            );
-        }
-    }
-
-    /// Every emoji a picker offers has the bundled font's own picture: not
-    /// nothing, and not the first part of a sequence the font can't join.
-    #[test]
-    fn the_bundled_font_draws_every_offered_emoji() {
-        let emoji = bundled();
-        let mut missing = Vec::new();
-        for offered in catalogue() {
-            let text = offered.as_str();
-            let picture = emoji.render(text, 16);
-            let parts = text.chars().filter(|c| *c != '\u{FE0F}').count();
-            let first: String = text.chars().take(1).collect();
-            if picture.is_none() || (parts > 1 && picture == emoji.render(&first, 16)) {
-                missing.push(format!("{text} {}", offered.name()));
-            }
-        }
-        assert!(missing.is_empty(), "the bundled font lacks {missing:?}");
+    fn the_bundled_font_is_readable() {
+        use skrifa::raw::TableProvider as _;
+        let font = skrifa::FontRef::new(BUNDLED).unwrap();
+        assert!(font.cbdt().is_ok());
+        assert!(available());
     }
 
     #[test]
@@ -174,45 +114,12 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_line_up_with_placements() {
-        let mut job = LayoutJob::default();
-        let mut placements = Vec::new();
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            append(
-                ui,
-                &mut job,
-                &mut placements,
-                "a 😀 b",
-                &TextFormat::default(),
-            );
-        });
-        output.textures_delta.clear();
-        assert!(available(), "the bundled font is always there");
-        assert_eq!(placements, vec!["😀".to_owned()]);
-        assert_eq!(job.text.matches(PLACEHOLDER).count(), 1);
-    }
-
-    #[test]
-    fn an_editor_job_keeps_the_text_and_places_the_emoji() {
-        let format =
-            egui::TextFormat::simple(egui::FontId::proportional(14.0), egui::Color32::WHITE);
-        let text = "hi 😊 and 👍🏽!";
-        let (job, clusters) = editor_job(text, &format);
-        assert_eq!(job.text, text, "the galley must mirror the buffer");
-        assert_eq!(clusters.len(), 2);
-        for (start, length, cluster) in &clusters {
-            assert_eq!(
-                text.chars().skip(*start).take(*length).collect::<String>(),
-                *cluster
-            );
-        }
-    }
-
-    #[test]
     fn emoji_only_messages_are_counted() {
         assert_eq!(only_emoji("😂"), Some(1));
         assert_eq!(only_emoji("😂 🙏"), Some(2));
+        assert_eq!(only_emoji("👨‍👩‍👧 1️⃣ 🇳🇱 👍🏽"), Some(4));
         assert_eq!(only_emoji("ok 😂"), None);
+        assert_eq!(only_emoji("1"), None);
+        assert_eq!(only_emoji(" "), None);
     }
 }

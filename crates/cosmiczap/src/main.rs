@@ -265,6 +265,7 @@ fn main() -> Result<()> {
             app,
             waker,
             start_hidden,
+            initial_size: window.size,
             #[cfg(feature = "demo")]
             shot: cli
                 .demo_shot

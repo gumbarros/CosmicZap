@@ -219,7 +219,13 @@ pub fn picture(bytes: &[u8]) -> widget::image::Handle {
             kept.clear();
         }
         kept.entry(key)
-            .or_insert_with(|| widget::image::Handle::from_bytes(bytes.to_vec()))
+            .or_insert_with(|| {
+                if cosmiczap_core::bounded_image::thumbnail_is_bounded(bytes) {
+                    widget::image::Handle::from_bytes(bytes.to_vec())
+                } else {
+                    widget::image::Handle::from_rgba(1, 1, vec![0; 4])
+                }
+            })
             .clone()
     })
 }

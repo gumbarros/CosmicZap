@@ -1095,11 +1095,6 @@ impl Recorder {
         self.stepped.store(stepped, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_stepped(&self) -> bool {
-        self.stepped.load(Ordering::Relaxed)
-    }
-
     pub fn levels(&self) -> Vec<f32> {
         self.live
             .levels

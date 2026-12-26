@@ -904,8 +904,8 @@ fn newest<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
 /// The chosen picture, or the chosen colour with the doodles over it.
 fn wallpaper(model: &Model, width: f32) -> Element<'_> {
     let app = &model.app;
-    if let Some(path) = &app.account().settings.wallpaper_image {
-        return widget::image(widget::image::Handle::from_path(path))
+    if let Some(image) = model.wallpaper_image() {
+        return widget::image(image)
             .content_fit(cosmic::iced::ContentFit::Cover)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -917,9 +917,8 @@ fn wallpaper(model: &Model, width: f32) -> Element<'_> {
     let fill = look::color(look.color);
     let doodles: Element<'_> = if look.doodles {
         const TILE: (f32, f32) = (374.0, 666.0);
-        let handle = widget::svg::Handle::from_memory(
-            include_bytes!("../../../../assets/wallpaper.svg").as_slice(),
-        );
+        let handle = widget::svg::Handle::from_memory(cosmiczap_core::wallpaper::DEFAULT_SVG);
+        let ink = look::color(cosmiczap_core::wallpaper::doodle_ink(look.color));
         let across = (width / TILE.0).ceil().max(1.0) as usize;
         let down = (model.size.height / TILE.1).ceil().max(1.0) as usize;
         let row = || {
@@ -927,10 +926,10 @@ fn wallpaper(model: &Model, width: f32) -> Element<'_> {
                 widget::svg(handle.clone())
                     .width(Length::Fixed(TILE.0))
                     .height(Length::Fixed(TILE.1))
-                    .opacity(0.06_f32)
-                    .class(theme::Svg::custom(move |theme| {
+                    .opacity(ink.a)
+                    .class(theme::Svg::custom(move |_| {
                         cosmic::iced::widget::svg::Style {
-                            color: Some(theme.cosmic().background(false).on.into()),
+                            color: Some(cosmic::iced::Color { a: 1.0, ..ink }),
                         }
                     }))
                     .into()
@@ -1034,6 +1033,7 @@ fn scrolled(model: &mut Model, offset: f32, view: f32, content: f32) -> Task {
 }
 
 pub fn settle(model: &mut Model) -> Task {
+    model.sync_wallpaper();
     let messages = message::settle(model);
     let Some(chat) = model.app.current_chat().map(|chat| chat.id.clone()) else {
         model.transcript = Transcript::default();

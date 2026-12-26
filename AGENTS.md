@@ -6,20 +6,19 @@ with its egui interface replaced by [libcosmic](https://github.com/pop-os/libcos
 ## Layout
 
 - `crates/cosmiczap/`: the application. The window, every view, the keyboard,
-  the tray and the clipboard. Pure libcosmic; it never names egui.
+  the tray and the clipboard. The application uses libcosmic throughout.
 - `src/` (crate `cosmiczap-core`): ZapFast's engine. Protocol worker, archive,
   calls, audio, settings, translations and `app::App`, the application state.
   [docs/core-architecture.md](docs/core-architecture.md) describes it.
-- `src/ui/`: ZapFast's views. No window paints them. They stay because their
-  rules and text helpers are shared, and because the core's tests drive `App`
-  through them.
+- `src/ui/`: toolkit-independent rules, data and text helpers shared by the
+  application and core tests.
 
 ## How the two meet
 
-- Views read `&Model` and send `Message::Do(model::Action)`. `App::apply` runs
-  the actions. Views never change application state themselves.
-- `src/app/host.rs` drives `App` with an `egui::Context` that is never painted,
-  so timers, repaint requests and wake-ups keep working.
+- Views read `&Model` and send `Message::Do(model::Action)`. The core host runs
+  the actions and returns window commands, clipboard text and wake deadlines.
+- `src/app/host.rs` advances the same application state with or without a window.
+  Core tests use model actions and synthetic host input.
 - `Edit` closures (`model::edit`, `edit_task`, `toggle`) change what belongs to
   the window only: open menus, hover, scroll, drafts.
 - Use `menu::context` for right-click menus. libcosmic's own `context_menu`
