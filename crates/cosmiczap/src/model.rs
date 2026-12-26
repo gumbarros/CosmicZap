@@ -13,8 +13,10 @@ use std::sync::Arc;
 use cosmic::iced::{Size, keyboard, window};
 use cosmic::widget::{self, text_editor};
 use cosmiczap_core::app::App;
-use cosmiczap_core::egui;
+use cosmiczap_core::app::host::Host;
 use cosmiczap_core::model::Action;
+use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
 
 pub type Element<'a> = cosmic::Element<'a, Message>;
 pub type Task = cosmic::app::Task<Message>;
@@ -87,8 +89,13 @@ pub fn edit_task(
 
 pub struct Model {
     pub app: App,
-    /// The core's clocks and focus requests. Never painted.
-    pub ctx: egui::Context,
+    /// The core's window clock, composer selection and frame commands.
+    pub host: Host,
+    pub wake: UnboundedSender<Duration>,
+    pub(crate) animations: crate::views::message::Animations,
+    pub picker_animation: Option<crate::views::picker::Animation>,
+    pub editor_preview: Option<widget::image::Handle>,
+    pub rendered: Option<crate::views::picture_editor::Rendered>,
     pub size: Size,
     pub focused: bool,
     pub maximized: bool,
@@ -132,15 +139,22 @@ pub struct Scrolled {
 /// A picture made here rather than read from a file, with the identity of the
 /// pixels it was made from, so an unchanged frame is not uploaded again.
 pub struct Frame {
-    pub source: usize,
+    pub source: std::sync::Weak<cosmiczap_core::RgbaImage>,
     pub handle: widget::image::Handle,
 }
 
+const WALLPAPER_FRAME: &str = "chat-wallpaper";
+
 impl Model {
-    pub fn new(app: App, ctx: egui::Context) -> Self {
+    pub fn new(app: App, host: Host, wake: UnboundedSender<Duration>) -> Self {
         Self {
             app,
-            ctx,
+            host,
+            wake,
+            animations: Default::default(),
+            picker_animation: None,
+            editor_preview: None,
+            rendered: None,
             size: Size::new(1100.0, 760.0),
             focused: true,
             maximized: false,
@@ -236,8 +250,18 @@ impl Model {
         }
     }
 
+    /// A replaced window or account must not consume the old decoder inbox.
+    pub fn reset_media(&mut self) {
+        self.animations = Default::default();
+        self.picker_animation = None;
+        self.editor_preview = None;
+        self.rendered = None;
+        self.frames.clear();
+    }
+
     /// Forgets pictures, which belong to one account.
     pub fn forget_pictures(&mut self) {
+        self.reset_media();
         self.pictures.clear();
         self.pictures_full.clear();
     }
@@ -254,28 +278,40 @@ impl Model {
         self.size.width < crate::NARROW
     }
 
+    pub fn sync_wallpaper(&mut self) {
+        if let Some(ready) = self.app.wallpaper().image {
+            self.keep_frame(WALLPAPER_FRAME, &ready.pixels);
+        } else {
+            self.frames.remove(WALLPAPER_FRAME);
+        }
+    }
+
+    pub fn wallpaper_image(&self) -> Option<widget::image::Handle> {
+        self.frames
+            .get(WALLPAPER_FRAME)
+            .map(|frame| frame.handle.clone())
+    }
+
     /// Keeps a drawn picture for a frame of pixels, uploading it only when
     /// the pixels are not the ones already kept.
-    pub fn keep_frame(&mut self, name: &str, image: &Arc<egui::ColorImage>) {
-        let source = Arc::as_ptr(image) as usize;
+    pub fn keep_frame(&mut self, name: &str, image: &Arc<cosmiczap_core::RgbaImage>) {
+        let source = Arc::downgrade(image);
         if self
             .frames
             .get(name)
-            .is_some_and(|kept| kept.source == source)
+            .is_some_and(|kept| kept.source.ptr_eq(&source))
         {
             return;
         }
-        let [width, height] = image.resolution();
-        let pixels: Vec<u8> = image
-            .pixels()
-            .iter()
-            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
-            .collect();
         self.frames.insert(
             name.to_owned(),
             Frame {
                 source,
-                handle: widget::image::Handle::from_rgba(width as u32, height as u32, pixels),
+                handle: widget::image::Handle::from_rgba(
+                    image.width(),
+                    image.height(),
+                    image.as_raw().clone(),
+                ),
             },
         );
     }

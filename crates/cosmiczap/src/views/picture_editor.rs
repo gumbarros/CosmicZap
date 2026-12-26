@@ -1,7 +1,5 @@
 //! Edits staged pictures in source pixels, using the core renderer for marks.
 
-use std::sync::Arc;
-
 use cosmic::{
     Theme,
     iced::{
@@ -24,8 +22,6 @@ use crate::{
     look, menu,
     model::{Element, Message, Model, Task, edit, toggle},
 };
-
-const FRAME: &str = "picture-editor.preview";
 
 fn change(
     name: &'static str,
@@ -116,7 +112,7 @@ pub fn view(model: &Model) -> Option<Element<'_>> {
                 crop: picture.crop,
                 turns: picture.turns,
                 tool: brush.tool,
-                image: model.frames.get(FRAME).map(|frame| frame.handle.clone()),
+                image: model.editor_preview.clone(),
             })
             .width(Length::Fill)
             .height(Length::Fill),
@@ -485,36 +481,28 @@ pub fn key(model: &mut Model, key: &Key, modifiers: Modifiers) -> Option<Task> {
     Some(Task::none())
 }
 
-type Rendered = (u64, PictureOrigin);
+pub(crate) type Rendered = (u64, PictureOrigin);
 
 /// Reuse the write path's mark rasterizer off the UI thread and keep only
 /// the preview for the attachment currently being edited.
 pub fn settle(model: &mut Model) -> Task {
-    let key = cosmiczap_core::egui::Id::unique(FRAME);
     let Some(picture) = &model.app.picture_edit else {
-        model.ctx.data_mut(|data| data.remove::<Rendered>(key));
-        model.frames.remove(FRAME);
+        model.rendered = None;
+        model.editor_preview = None;
         return Task::none();
     };
     if picture.wants_blocks(model.app.picture_brush.tool) {
         model.ask(Action::SamplePicture);
-        model.ctx.request_repaint();
+        let _ = model.wake.send(std::time::Duration::ZERO);
     }
     let mut origin = picture.origin();
     let (width, height) = picture.displayed_size();
     origin.crop = PictureCrop::full(width, height);
     let rendered = (picture.target, origin);
-    if model
-        .ctx
-        .data(|data| data.get_temp::<Rendered>(key))
-        .as_ref()
-        == Some(&rendered)
-    {
+    if model.rendered.as_ref() == Some(&rendered) {
         return Task::none();
     }
-    model
-        .ctx
-        .data_mut(|data| data.insert_temp(key, rendered.clone()));
+    model.rendered = Some(rendered.clone());
     let account = model.app.account().id.clone();
     Task::perform(
         async move {
@@ -529,21 +517,17 @@ pub fn settle(model: &mut Model) -> Task {
             let account = account.clone();
             cosmic::Action::App(edit("keep rendered picture", move |model| {
                 if model.app.account().id == account
-                    && model
-                        .ctx
-                        .data(|data| data.get_temp::<Rendered>(key))
-                        .as_ref()
-                        == Some(&rendered)
+                    && model.rendered.as_ref() == Some(&rendered)
                     && let Some(image) = &image
                 {
-                    model.keep_frame(FRAME, image);
+                    model.editor_preview = Some(image.clone());
                 }
             }))
         },
     )
 }
 
-fn render(origin: &PictureOrigin) -> Option<Arc<cosmiczap_core::egui::ColorImage>> {
+fn render(origin: &PictureOrigin) -> Option<w::image::Handle> {
     let edited = match &origin.source {
         PictureSource::File(path) => picture_edit::edit(
             &match &origin.file {
@@ -568,10 +552,9 @@ fn render(origin: &PictureOrigin) -> Option<Arc<cosmiczap_core::egui::ColorImage
         .ok()?
         .thumbnail(1200, 1200)
         .into_rgba8();
-    Some(Arc::new(
-        cosmiczap_core::egui::ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        ),
+    Some(w::image::Handle::from_rgba(
+        image.width(),
+        image.height(),
+        image.into_raw(),
     ))
 }

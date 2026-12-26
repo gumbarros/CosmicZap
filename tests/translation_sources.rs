@@ -63,6 +63,7 @@ fn translates(source: &str) -> bool {
         "pgettext",
         "ngettext",
         "translated",
+        "tr",
         "pgettext_with_fallback",
     ]
     .iter()
@@ -99,6 +100,7 @@ fn every_source_that_translates_is_listed() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
     sources(&root.join("src"), &mut paths);
+    sources(&root.join("crates/cosmiczap/src"), &mut paths);
     let listed = listed();
     let missing: Vec<String> = paths
         .iter()

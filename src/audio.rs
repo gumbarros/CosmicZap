@@ -1095,11 +1095,6 @@ impl Recorder {
         self.stepped.store(stepped, Ordering::Relaxed);
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_stepped(&self) -> bool {
-        self.stepped.load(Ordering::Relaxed)
-    }
-
     pub fn levels(&self) -> Vec<f32> {
         self.live
             .levels
@@ -1450,21 +1445,16 @@ mod tests {
     /// window for frames of their own; unstepped, they ask again.
     #[test]
     fn a_stepped_recorder_records_without_asking_for_frames() {
-        let ctx = egui::Context::default();
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = Arc::clone(&asked);
-        ctx.set_request_repaint_callback(move |_| {
+        let waker = Waker::default();
+        waker.listen(move |_| {
             counter.fetch_add(1, Ordering::SeqCst);
         });
-        // Once egui asks for no frame, the next request calls back.
-        let settle = || crate::motion::tests::settle(&ctx);
-        let waker = Waker::default();
-        waker.attach(&ctx);
         let recorder = Recorder::simulated(waker);
         recorder.set_stepped(true);
         // Let a level already under way land first.
         std::thread::sleep(Duration::from_millis(80));
-        settle();
         asked.store(0, Ordering::SeqCst);
         let before = recorder.levels().len();
         // Busy machines oversleep, so wait for progress instead of a fixed time.

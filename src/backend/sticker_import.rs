@@ -61,7 +61,8 @@ fn hex_bytes(hex: &str) -> Option<[u8; 32]> {
 }
 
 /// Whether pasted text contains a complete signal.art pack link.
-pub fn looks_like_signal_url(text: &str) -> bool {
+#[cfg(test)]
+fn looks_like_signal_url(text: &str) -> bool {
     parse_signal_url(text).is_ok()
 }
 

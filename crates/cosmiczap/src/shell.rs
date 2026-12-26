@@ -5,11 +5,10 @@ use std::time::{Duration, Instant};
 
 use cosmic::app::Core;
 use cosmic::iced::{Subscription, event, keyboard, mouse, window};
-use cosmic::{Application, ApplicationExt as _, theme};
+use cosmic::{Application, ApplicationExt as _};
 use cosmiczap_core::app::App;
 use cosmiczap_core::app::host::{self, HostInput, WindowCommand};
 use cosmiczap_core::backend::Waker;
-use cosmiczap_core::egui;
 use cosmiczap_core::model::Action;
 use futures_util::SinkExt as _;
 use tokio::sync::mpsc;
@@ -26,6 +25,7 @@ pub struct Flags {
     pub app: App,
     pub waker: Waker,
     pub start_hidden: bool,
+    pub initial_size: cosmic::iced::Size,
     #[cfg(feature = "demo")]
     pub shot: Option<(std::path::PathBuf, Duration)>,
 }
@@ -52,9 +52,9 @@ type ThemeKey = (
     cosmiczap_core::theme::Palette,
 );
 
-fn new_context(wake: &mpsc::UnboundedSender<Duration>) -> egui::Context {
+fn new_host(waker: &Waker, wake: &mpsc::UnboundedSender<Duration>) -> host::Host {
     let wake = wake.clone();
-    host::context(move |delay| {
+    host::Host::new(waker, move |delay| {
         let _ = wake.send(delay);
     })
 }
@@ -163,16 +163,16 @@ impl Application for Shell {
 
     fn init(mut core: Core, flags: Flags) -> (Self, Task) {
         let (wake, wakes) = mpsc::unbounded_channel();
-        let ctx = new_context(&wake);
+        let host = new_host(&flags.waker, &wake);
         core.window.use_template = true;
         core.window.show_maximize = true;
         let window = (!flags.start_hidden)
             .then(|| core.main_window_id())
             .flatten();
-        let mut model = Model::new(flags.app, ctx.clone());
-        flags.waker.attach(&ctx);
+        let mut model = Model::new(flags.app, host, wake.clone());
+        model.size = flags.initial_size;
         if window.is_some() {
-            model.app.attach(&ctx);
+            model.host.attach(&mut model.app);
         }
         let mut shell = Self {
             core,
@@ -355,12 +355,12 @@ impl Shell {
             focused: self.model.focused,
             maximized: self.core.window.is_maximized,
             size: (self.model.size.width, self.model.size.height),
+            narrow: self.model.narrow(),
             close_requested,
             user_input,
-            dark: Some(theme::is_dark()),
+            dark: Some(self.core.system_is_dark()),
         };
-        let ctx = self.model.ctx.clone();
-        let output = self.model.app.host_frame(&ctx, input);
+        let output = self.model.app.host_frame(&self.model.host, input);
         let mut tasks = Vec::new();
         if let Some(text) = output.copied {
             tasks.push(cosmic::iced::clipboard::write(text));
@@ -441,32 +441,39 @@ impl Shell {
     /// keeps the application running.
     fn close(&mut self, window: window::Id) -> Task {
         self.model.app.save_state();
-        if self.model.app.quit_requested || !self.model.app.hide_intent {
-            self.model.app.shutdown();
-            return cosmic::iced::exit();
+        use host::Closed;
+        match self.model.app.closed() {
+            Closed::Quit => {
+                self.model.app.shutdown();
+                cosmic::iced::exit()
+            }
+            Closed::Hide => Task::batch([window::close(window), self.window_gone()]),
+            Closed::Reopen => {
+                self.clear_window();
+                Task::batch([window::close(window), self.open()])
+            }
         }
-        Task::batch([window::close(window), self.window_gone()])
+    }
+
+    fn clear_window(&mut self) {
+        self.window = None;
+        self.core.set_main_window_id(None);
+        self.model.app.window_gone();
     }
 
     fn window_gone(&mut self) -> Task {
-        if self.window.take().is_none() {
+        if self.window.is_none() {
             return Task::none();
         }
-        self.core.set_main_window_id(None);
-        self.model.app.window_gone();
+        self.clear_window();
         self.headless()
     }
 
     /// Runs the core while no window is open.
     fn headless(&mut self) -> Task {
         use cosmiczap_core::app::host::Headless;
-        let ctx = self.model.ctx.clone();
-        match self.model.app.host_headless(&ctx) {
+        match self.model.app.host_headless(&self.model.host) {
             Headless::Wait => Task::none(),
-            Headless::WaitFor(delay) => {
-                let _ = self.wake.send(delay);
-                Task::none()
-            }
             Headless::Quit => {
                 self.model.app.shutdown();
                 cosmic::iced::exit()
@@ -476,13 +483,13 @@ impl Shell {
     }
 
     fn open(&mut self) -> Task {
-        // The core ties clocks and handles to a window's context.
-        let ctx = new_context(&self.wake);
-        self.waker.attach(&ctx);
-        self.model.ctx = ctx.clone();
-        self.model.frames.clear();
-        self.model.app.attach(&ctx);
-        let (id, open) = window::open(crate::window_settings(&self.model.app.settings));
+        // Each window has its own composer selection and frame state.
+        self.model.host = new_host(&self.waker, &self.wake);
+        self.model.reset_media();
+        self.model.host.attach(&mut self.model.app);
+        let settings = crate::window_settings(&self.model.app.settings);
+        self.model.size = settings.size;
+        let (id, open) = window::open(settings);
         self.core.set_main_window_id(Some(id));
         self.window = Some(id);
         self.model.focused = true;

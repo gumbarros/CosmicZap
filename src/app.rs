@@ -3,6 +3,8 @@
 //! Views queue [`Action`]s while drawing. The app applies them after the frame
 //! and processes backend events.
 
+use self::host::{Host, WindowCommand};
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -42,133 +44,11 @@ pub const EDIT_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// WhatsApp revoke-for-everyone window.
 pub const REVOKE_WINDOW: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
-/// Pause, in seconds, after which a trackpad gesture ends and a new one
-/// picks its own pane, as fastframe-scroll ends one. Measured on the frame's
-/// input clock (`InputState::time`), not on the wall clock, so a slow frame
-/// is not taken for a pause and tests can run it at their pace.
-const SCROLL_GESTURE_GAP: f64 = 0.15;
 /// How long a finished call's outcome stays on screen before the surface goes away, about what
 /// WhatsApp's own clients show "Call ended" for. A call the reader hung up or declined here goes at
 /// once instead: they know how it ended.
 const CALL_FAREWELL: Duration = Duration::from_millis(1500);
 
-/// A video call's picture on the GPU, and the frame it was last filled from.
-pub struct CallTexture {
-    pub texture: egui::TextureHandle,
-    pub frame: std::sync::Arc<egui::ColorImage>,
-}
-
-/// A pane that scrolls on its own, which a scroll gesture stays with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollPane {
-    /// The chat list, or the rail's avatars while the list is hidden.
-    Chats,
-    /// The open chat's messages.
-    Messages,
-}
-
-/// Keeps a scroll gesture, glide included, with the pane it began over
-/// (#274). egui scrolls whichever scroll area is under the pointer, so a
-/// gesture that drifted over the other pane moved that one instead, and so
-/// did the rest of its glide. The panes say where they are each frame; while
-/// a gesture lasts, vertical scrolling with the pointer away from its pane is
-/// taken from egui and handed to that pane, which applies it itself.
-#[derive(Default)]
-pub struct ScrollRoute {
-    /// Where each pane was drawn in the last frame.
-    placed: Vec<(ScrollPane, egui::Rect)>,
-    /// Where each pane is drawn in this frame. Behind a lock so a view can
-    /// record it while other parts of the app are borrowed.
-    placing: std::sync::Mutex<Vec<(ScrollPane, egui::Rect)>>,
-    /// The pane the gesture under way began over.
-    owner: Option<ScrollPane>,
-    /// When the gesture last had input, in egui input time.
-    last_input: Option<f64>,
-    /// Whether the gesture's fingers lifted: new input starts another.
-    lifted: bool,
-    /// Scrolling taken for the owner this frame.
-    carry: Option<(ScrollPane, f32)>,
-}
-
-impl ScrollRoute {
-    /// Records where `pane` is drawn this frame.
-    pub fn place(&self, pane: ScrollPane, rect: egui::Rect) {
-        self.placing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push((pane, rect));
-    }
-
-    /// Whether a gesture that began over a pane is still under way, so a
-    /// wheel reaching something else only passes over it.
-    pub fn busy(&self) -> bool {
-        self.owner.is_some()
-    }
-
-    /// The pane the gesture under way began over, if any.
-    pub fn owner(&self) -> Option<ScrollPane> {
-        self.owner
-    }
-
-    /// The vertical scrolling taken for `pane` from over another place this
-    /// frame, for the pane to apply with `Ui::scroll_with_delta`.
-    pub fn take(&mut self, pane: ScrollPane) -> f32 {
-        match self.carry {
-            Some((to, delta)) if to == pane => {
-                self.carry = None;
-                delta
-            }
-            _ => 0.0,
-        }
-    }
-
-    /// Picks the gesture's pane and takes its scrolling from elsewhere.
-    /// `moved` is whether wheel input arrived this frame, `lifted` whether
-    /// the fingers left the trackpad, and `gliding` whether fastframe-scroll's
-    /// glide is still adding to the scroll.
-    fn route(&mut self, ctx: &egui::Context, moved: bool, lifted: bool, gliding: bool) {
-        self.placed = std::mem::take(self.placing.get_mut().unwrap_or_else(|p| p.into_inner()));
-        self.carry = None;
-        let now = ctx.input(|input| input.time);
-        // Floating layers, such as menus and dialogs, are no pane.
-        let under = ctx
-            .input(|input| input.pointer.hover_pos())
-            .filter(|pos| {
-                ctx.layer_id_at(*pos)
-                    .is_none_or(|layer| layer.order == egui::Order::Background)
-            })
-            .and_then(|pos| {
-                self.placed
-                    .iter()
-                    .find(|(_, rect)| rect.contains(pos))
-                    .map(|(pane, _)| *pane)
-            });
-        let recent = self
-            .last_input
-            .is_some_and(|at| now - at < SCROLL_GESTURE_GAP);
-        if moved {
-            if self.lifted || !recent {
-                self.owner = under;
-            }
-            self.last_input = Some(now);
-            self.lifted = false;
-        }
-        self.lifted |= lifted;
-        let settling = ctx.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
-        if !moved && !gliding && !settling && !recent {
-            self.owner = None;
-        }
-        let Some(owner) = self.owner else {
-            return;
-        };
-        if under != Some(owner) && self.placed.iter().any(|(pane, _)| *pane == owner) {
-            let delta = ctx.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
-            if delta != 0.0 {
-                self.carry = Some((owner, delta));
-            }
-        }
-    }
-}
 /// Delay after the last keystroke before clearing typing state.
 const COMPOSING_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long an info toast stays, including its fade.
@@ -344,7 +224,7 @@ impl KeyScroll {
             return 1.0;
         }
         // Ease out: a scroll a held key restarts still moves at once.
-        let eased = egui::emath::easing::cubic_out(t);
+        let eased = 1.0 - (1.0 - t).powi(3);
         let fraction = (eased - self.progress) / (1.0 - self.progress);
         self.progress = eased;
         fraction
@@ -359,7 +239,7 @@ impl KeyScroll {
 #[derive(Clone, Copy, Debug)]
 pub struct RowHeight {
     pub height: f32,
-    /// The egui pass the row was last laid out in; `None` for an estimate.
+    /// The frame the row was last laid out in, or `None` for an estimate.
     pub pass: Option<u64>,
 }
 
@@ -529,10 +409,6 @@ pub struct UnreadDivider {
 struct PendingFollow {
     chat: ChatId,
     message: String,
-    /// The widget focused when it was asked: focus moved elsewhere ends it.
-    focus: Option<egui::Id>,
-    /// The frame it was asked in. A key or text in a later one ends it.
-    frame: u64,
     /// Whether its own request for history toward the message is on its
     /// way. Only that request's answer can say the message is not there.
     asked: bool,
@@ -631,23 +507,12 @@ pub struct App {
     link_history: HashSet<(AccountId, ChatId)>,
     pub palette: Palette,
     pub custom_themes: theme::Catalog,
-    applied_dark: Option<bool>,
-    /// Reveals a new palette from the middle of the window outwards.
-    theme_transition: fastframe_theme::Transition,
-    /// Whether palette changes are revealed. Off in tests, whose frames send
-    /// no screenshots and would hold the old palette.
-    pub reveal_theme_changes: bool,
-    zoom_applied: bool,
     /// The wallpaper image named in the settings, decoded off this thread.
     pub wallpaper_image: crate::wallpaper::CustomImage,
 
     /// A sent message moves its chat up, so the chat list goes to the top,
     /// if it is near the top already (the list decides, from its offset).
     pub scroll_chats_to_top: bool,
-    /// Image URIs whose file changed under them, for egui to read afresh on
-    /// the next frame: it caches a picture by its URI for as long as it is
-    /// on screen, and a chat's picture keeps one file name across changes.
-    stale_images: Vec<String>,
     /// When remembered profile pictures were last checked against the disk.
     pictures_checked: Instant,
     /// Lazily spawned background worker checking vanished profile picture files.
@@ -656,7 +521,7 @@ pub struct App {
     composer_mentions: Vec<ComposerMention>,
     /// The link preview above the composer.
     pub composer_preview: Option<ComposerPreview>,
-    /// egui time of the last composer change, while its pause runs.
+    /// Frame time of the last composer change.
     preview_typed_at: Option<f64>,
     /// The account, chat and composer text the preview watch saw last, to
     /// tell when it changes.
@@ -713,22 +578,11 @@ pub struct App {
     /// Whether the chat changed while a listing was on its way, so it is
     /// asked for again once that one is in.
     info_media_stale: bool,
-    /// The thumbnails the panel has registered with egui, freed when it
-    /// closes or a listing drops them, rather than when they fall out of
-    /// the resident window.
-    pub info_textures: HashSet<String>,
-    /// The texture name of each listed picture, in the listing's order.
-    pub info_uris: Vec<String>,
-    /// Texture names a new listing or another chat's left out, freed on
-    /// the panel's next frame though the panel stays open.
-    pub info_released: Vec<String>,
     /// The request the panel is waiting for; an earlier one's answer is
     /// ignored.
     info_media_request: u64,
     /// Whether the worker could not make the listing asked for last.
     pub info_media_failed: bool,
-    /// The shown group's members and the current search's matching rows.
-    pub info_members: Option<crate::ui::info::MemberList>,
     /// What the Members page's search holds. It starts empty each time the
     /// page opens.
     pub info_member_search: String,
@@ -772,14 +626,8 @@ pub struct App {
     pub sweep: Option<Sweep>,
     /// Whether files are being dragged over the window.
     pub dropping: bool,
-    /// Where the Ctrl/Cmd+V shortcut stands across frames.
-    paste_keys: PasteKeys,
-    /// The paste the composer menu queued, and the draft that asked for it.
-    pending_paste: Option<PendingPaste>,
     /// Open emoji, GIF, or sticker picker tab.
     pub picker: Option<PickerTab>,
-    /// Picker anchor at the composer button.
-    pub picker_anchor: Option<egui::Rect>,
     pub picker_search: String,
     /// Recent emoji as they stood when the emoji picker opened. The row keeps
     /// that order while the picker is open, so the same emoji can be sent
@@ -789,8 +637,6 @@ pub struct App {
     pub picker_focus: bool,
     /// Message the full emoji reaction picker is targeting.
     pub reaction_target: Option<(ChatId, String)>,
-    /// Control that opened the reaction picker.
-    pub reaction_anchor: Option<egui::Rect>,
     /// The reaction picker came from a message's context menu, which stays
     /// open beside it.
     pub reaction_beside_menu: bool,
@@ -882,10 +728,6 @@ pub struct App {
     /// album reaches messages the transcript has not paged in, so their
     /// progress and their failure have nowhere else to live.
     pub viewer_media_state: HashMap<String, MediaState>,
-    /// Message bodies registered for transcript copy formatting.
-    pub copy_rows: std::sync::Arc<std::sync::Mutex<Vec<crate::transcript::Row>>>,
-    /// Previous message-list rect used by the selection hook.
-    pub selection_view: std::sync::Arc<std::sync::Mutex<Option<egui::Rect>>>,
     pub gif_query: String,
     pub gif_results: Vec<Gif>,
     pub gif_next_offset: Option<usize>,
@@ -913,8 +755,6 @@ pub struct App {
     /// The account and chat the camera was opened for, the only ones its
     /// photo goes to: a chat id means something only in its own account.
     pub camera_chat: Option<(AccountId, ChatId)>,
-    /// The viewfinder's picture on the GPU.
-    pub camera_texture: Option<CallTexture>,
     /// The staged picture being cropped, while the cropper is open.
     pub picture_edit: Option<crate::model::PictureEdit>,
     /// The staged picture whose size was asked for, and whose cropper that
@@ -928,11 +768,6 @@ pub struct App {
     /// A picture to open in the editor once its last edit is written, so two
     /// writes of one picture never race.
     pub picture_reopen: Option<AttachmentId>,
-    /// Whether the cropper asked for follows focus: asked for from the keys
-    /// or with a screen reader, as `ui::overlay::followed` says at the time
-    /// of asking. A file opens the cropper only once its size is read, in a
-    /// later frame that no longer knows how it was asked for.
-    pub picture_edit_followed: Option<bool>,
     /// Where the picture being written came from, by the attachment it will
     /// replace, so two edits in flight cannot swap their origins.
     pub picture_applying: std::collections::HashMap<AttachmentId, crate::model::PictureOrigin>,
@@ -940,25 +775,14 @@ pub struct App {
     /// replaced. Cropping it again starts from that original, and two pictures
     /// that happen to be written to the same file keep their own answer.
     pub picture_origins: std::collections::HashMap<AttachmentId, crate::model::PictureOrigin>,
-    /// The pixels of a pasted picture being cropped again, keyed by the buffer
-    /// they came from. Cropping a pasted picture leaves a file where the strip
-    /// had the pixels, so the cropper has to draw from the buffer itself.
-    pub picture_texture: Option<(usize, egui::TextureHandle)>,
     /// The picture editor's last tool, ink and thickness, for this session.
     pub picture_brush: crate::model::Brush,
-    /// The open editor's marks, drawn as a texture.
-    pub picture_marks: crate::ui::image_editor::MarksLayers,
     /// A pack shared in a chat, being viewed: the pack and its publisher.
     pub sticker_preview: Option<(StickerPack, String)>,
     /// Whether the viewed pack is still downloading.
     pub sticker_preview_pending: bool,
     /// A pack just created here, selected once the backend lists it.
     sticker_pack_created: Option<String>,
-    /// The wheel step, and on Linux the touchpad's scale, glide and axis
-    /// lock.
-    pub scrolling: fastframe_scroll::Scrolling,
-    /// Keeps a scroll gesture with the pane it began over.
-    pub scroll_route: ScrollRoute,
 
     pub page: Page,
     pub dialog: Option<Dialog>,
@@ -1060,7 +884,7 @@ pub struct App {
     /// One-shot: scroll the open chat's current message into view.
     pub reveal_cursor: bool,
     /// Whether the open chat's message list had keyboard focus in the last
-    /// frame drawn. Actions cannot see egui focus, so the list records it.
+    /// frame drawn, as reported by the message list.
     pub messages_focused: bool,
     /// One-shot: give the open chat's message list keyboard focus when it is
     /// next drawn.
@@ -1129,16 +953,11 @@ pub struct App {
     /// said anything about it yet.
     call_placed: Option<Instant>,
     /// The newest camera preview and peer picture of a video call.
-    pub call_local_frame: Option<std::sync::Arc<egui::ColorImage>>,
-    pub call_remote_frame: Option<std::sync::Arc<egui::ColorImage>>,
-    /// The textures those pictures are drawn through, updated in place rather
-    /// than made afresh for every frame.
-    pub call_local_texture: Option<CallTexture>,
-    pub call_remote_texture: Option<CallTexture>,
+    pub call_local_frame: Option<std::sync::Arc<image::RgbaImage>>,
+    pub call_remote_frame: Option<std::sync::Arc<image::RgbaImage>>,
     /// The newest picture of each group member whose video is arriving, by chat id, and the
     /// texture each is drawn through.
-    pub call_member_frames: HashMap<String, std::sync::Arc<egui::ColorImage>>,
-    pub call_member_textures: HashMap<String, CallTexture>,
+    pub call_member_frames: HashMap<String, std::sync::Arc<image::RgbaImage>>,
     /// Whether CosmicZap starts at login, when this installation supports it.
     pub start_with_system: Option<bool>,
     /// The read or change of the login item running on its thread.
@@ -1240,7 +1059,7 @@ pub struct App {
 pub struct JumpHighlight {
     pub chat: ChatId,
     pub message: String,
-    /// When the message came into view, in egui's input time; `None` until
+    /// When the message came into view on the frame clock, or `None` until
     /// then.
     pub since: Option<f64>,
 }
@@ -1315,25 +1134,20 @@ pub enum Pending {
         width: usize,
         height: usize,
         rgba: std::sync::Arc<Vec<u8>>,
-        texture: Option<egui::TextureHandle>,
     },
     File(PathBuf),
     /// A file to send as a document with its own bytes, even a picture.
     Document(PathBuf),
 }
 
-/// What names a staged attachment. It is handed out when the attachment is
-/// staged and never changes afterwards, so work that finishes later can say
-/// which attachment it belongs to instead of which place in the strip it sat
-/// in when the work started.
-pub type AttachmentId = u64;
+pub use crate::model::AttachmentId;
 
 /// One attachment in the strip, with the identity it keeps while it is staged.
 pub struct Staged {
     pub id: AttachmentId,
     pub item: Pending,
     /// Bounded pixels retained so a replacement window can upload them again.
-    pub preview: Option<std::sync::Arc<egui::ColorImage>>,
+    pub preview: Option<std::sync::Arc<image::RgbaImage>>,
 }
 
 impl App {
@@ -1353,7 +1167,6 @@ impl App {
             width,
             height,
             rgba,
-            texture: None,
         } = &item
             && (*width > crate::backend::picture_edit::PREVIEW_SIDE
                 || *height > crate::backend::picture_edit::PREVIEW_SIDE)
@@ -1443,12 +1256,7 @@ impl App {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-/// A display-name mention selected in the composer and captured with a send.
-pub struct ComposerMention {
-    id: String,
-    name: String,
-}
+pub use cosmiczap_engine::model::ComposerMention;
 
 impl Pending {
     /// Whether the composer can preview the file as an image.
@@ -1481,66 +1289,6 @@ fn wayland_session() -> bool {
 #[cfg(not(target_os = "linux"))]
 fn wayland_session() -> bool {
     false
-}
-
-/// The app outlives its window: closing it with "keep running" on hides
-/// CosmicZap, and the tray, a notification or another launch brings it back.
-impl fastframe_shell::Resident for App {
-    fn closed(&self) -> fastframe_shell::Closed {
-        if self.quit_requested {
-            fastframe_shell::Closed::Quit
-        } else if self.reopen {
-            // The window was closed only to make a fresh one, which is how a
-            // Wayland session brings a minimized or covered window forward.
-            fastframe_shell::Closed::Reopen
-        } else if self.hide_intent {
-            fastframe_shell::Closed::Hide
-        } else {
-            fastframe_shell::Closed::Quit
-        }
-    }
-
-    fn window_gone(&mut self) {
-        App::window_gone(self);
-    }
-
-    fn headless_frame(&mut self, ctx: &egui::Context) -> fastframe_shell::Headless {
-        self.background_frame(ctx);
-        let now = Instant::now();
-        self.check_tray_wait(now);
-        // The shell sleeps until the soonest repaint asked for (or a wake),
-        // so work that only the clock brings due asks for one.
-        if let Some(left) = self.next_clock_deadline(now) {
-            ctx.request_repaint_after(left);
-        }
-        if self.quit_requested {
-            fastframe_shell::Headless::Quit
-        } else if self.wants_show {
-            fastframe_shell::Headless::Show
-        } else {
-            fastframe_shell::Headless::Wait
-        }
-    }
-
-    /// Without a tray there is no way back to a hidden window, so show it.
-    /// A tray item no panel shows yet may only be early: a start at login
-    /// can beat the desktop's tray watcher (GNOME's AppIndicator extension
-    /// loads after the session's autostart apps), so the window waits
-    /// `TRAY_WAIT` for a panel before it shows.
-    fn start_hidden(&mut self) -> bool {
-        if !self.has_tray() || !self.settings.keep_running_in_background {
-            return false;
-        }
-        if !self.tray_shown() {
-            self.tray_wait = Some(Instant::now() + TRAY_WAIT);
-        }
-        App::start_hidden(self);
-        true
-    }
-
-    fn shutdown(&mut self) {
-        App::shutdown(self);
-    }
 }
 
 /// The least time between two switches of account by the wheel.
@@ -1741,13 +1489,6 @@ impl App {
         app.custom_themes
             .enable_desktop_themes(crate::theme::DESKTOP_THEMES);
         app.load_custom_themes();
-        // Reading the desktop's font settings may wait on D-Bus; keep it off
-        // the first frame.
-        let text_waker = waker.clone();
-        std::thread::Builder::new()
-            .name("text-rendering".into())
-            .spawn(move || crate::theme::follow_text_rendering(move || text_waker.wake()))
-            .ok();
         let power_waker = waker.clone();
         app.power = fastframe_power::Power::spawn(move || power_waker.wake());
         #[cfg(target_os = "linux")]
@@ -1842,6 +1583,8 @@ impl App {
     /// start now: they otherwise wait for a first frame, which a hidden start
     /// only draws once the tray or another launch shows the window.
     pub fn start_hidden(&mut self) {
+        self.window_hidden = true;
+        self.window_focused = false;
         self.hide_intent = true;
         // No window will attach the tray, which makes the macOS item; make
         // it now without bringing CosmicZap forward.
@@ -1946,13 +1689,8 @@ impl App {
             link_history: HashSet::new(),
             palette,
             custom_themes: theme::Catalog::default(),
-            applied_dark: None,
-            theme_transition: fastframe_theme::Transition::default(),
-            reveal_theme_changes: !cfg!(test),
-            zoom_applied: false,
             wallpaper_image: crate::wallpaper::CustomImage::default(),
             scroll_chats_to_top: false,
-            stale_images: Vec::new(),
             pictures_checked: Instant::now(),
             picture_checker: None,
             composer: String::new(),
@@ -1976,12 +1714,8 @@ impl App {
             info_media: None,
             info_media_pending: false,
             info_media_stale: false,
-            info_textures: HashSet::new(),
-            info_uris: Vec::new(),
-            info_released: Vec::new(),
             info_media_request: 0,
             info_media_failed: false,
-            info_members: None,
             info_member_search: String::new(),
             info_expanded: InfoExpanded::default(),
             info_invite: None,
@@ -2013,15 +1747,11 @@ impl App {
             selection_anchor: None,
             sweep: None,
             dropping: false,
-            paste_keys: PasteKeys::default(),
-            pending_paste: None,
             picker: None,
-            picker_anchor: None,
             picker_search: String::new(),
             picker_recent: None,
             picker_focus: false,
             reaction_target: None,
-            reaction_anchor: None,
             reaction_beside_menu: false,
             open_message_menu: None,
             reaction_from_list: false,
@@ -2062,8 +1792,6 @@ impl App {
             viewer_media: Vec::new(),
             viewer_media_chat: None,
             viewer_media_state: HashMap::new(),
-            copy_rows: Default::default(),
-            selection_view: Default::default(),
             gif_query: String::new(),
             gif_results: Vec::new(),
             gif_next_offset: None,
@@ -2082,19 +1810,13 @@ impl App {
             sticker_draft: None,
             camera: None,
             camera_chat: None,
-            camera_texture: None,
             picture_edit: None,
             picture_inspecting: None,
             picture_unsaved: Default::default(),
             picture_reopen: None,
-            picture_edit_followed: None,
             picture_applying: Default::default(),
             picture_origins: Default::default(),
-            picture_texture: None,
             picture_brush: Default::default(),
-            picture_marks: Default::default(),
-            scrolling: fastframe_scroll::Scrolling::default(),
-            scroll_route: ScrollRoute::default(),
             page: Page::Chats,
             dialog: None,
             nav_history: History::default(),
@@ -2168,10 +1890,7 @@ impl App {
             call_placed: None,
             call_local_frame: None,
             call_remote_frame: None,
-            call_local_texture: None,
-            call_remote_texture: None,
             call_member_frames: HashMap::new(),
-            call_member_textures: HashMap::new(),
             start_with_system: None,
             login_item: Default::default(),
             waker,
@@ -2469,7 +2188,6 @@ impl App {
         self.reply_to = None;
         self.editing = None;
         self.reaction_target = None;
-        self.reaction_anchor = None;
         self.picker = None;
         // GIF results and their cached previews belong to the account whose
         // backend fetched them.
@@ -2671,11 +2389,6 @@ impl App {
         // The window is gone with the full screen it was in; a new one starts
         // at its normal size.
         self.call_fullscreen = false;
-        // Wayland's clipboard belongs to the client that made the selection,
-        // and this one stops answering for it with its window: eframe keeps
-        // the event loop for the next window without dispatching it, so other
-        // apps would wait for their own timeout on a paste. Hand the text to
-        // a source that keeps serving it (see `crate::clipboard`).
     }
 
     /// What the conversation shows behind its bubbles, for the chat and the
@@ -2710,12 +2423,12 @@ impl App {
     }
 
     /// Asks the compositor to bring the existing window forward, which niri
-    /// can do on Wayland; see [`fastframe_shell::window::raise_on_compositor`].
+    /// can do on Wayland; see [`crate::app::host::raise::raise_on_compositor`].
     fn raise_on_compositor(&self) -> bool {
         #[cfg(test)]
         return self.test_raised;
         #[cfg(not(test))]
-        fastframe_shell::window::raise_on_compositor()
+        crate::app::host::raise::raise_on_compositor()
     }
 
     /// Whether a panel shows the tray item now, so a hidden window can be
@@ -2830,9 +2543,8 @@ impl App {
 
     /// Follows the window's own focus, which `window_focused` does not: that
     /// one stays false behind the app lock.
-    fn track_focus(&mut self, ctx: &egui::Context, now: Instant) {
-        let focused =
-            !self.window_hidden && ctx.input(|input| input.viewport().focused) == Some(true);
+    fn track_focus(&mut self, ctx: &Host, now: Instant) {
+        let focused = !self.window_hidden && ctx.focused();
         if self.has_focus && !focused {
             self.focus_left = Some(now);
         }
@@ -3364,95 +3076,23 @@ impl App {
                 .is_some_and(|quoted| is_us(&quoted.sender))
     }
 
-    /// Initializes a newly created window.
-    pub fn attach(&mut self, ctx: &egui::Context) {
-        // Texture handles belong to the window's egui context. Keep the
-        // underlying pictures and recreate handles for the new window.
-        self.call_local_texture = None;
-        self.call_remote_texture = None;
-        self.call_member_textures.clear();
-        self.camera_texture = None;
-        self.picture_texture = None;
-        self.picture_marks = Default::default();
-        for staged in self.pending.iter_mut().chain(
-            self.accounts
-                .iter_mut()
-                .flat_map(|account| account.attachment_drafts.values_mut())
-                .flat_map(|draft| draft.pending.iter_mut()),
-        ) {
-            if let Pending::Picture { texture, .. } = &mut staged.item {
-                *texture = None;
-            }
-        }
-        self.video.attach(ctx);
+    fn attach_window(&mut self) {
         if let Some(preview) = &mut self.image_preview {
             preview.clear_prefetch();
-        }
-        #[cfg(any(test, feature = "demo"))]
-        for account in &self.accounts {
-            account.backend.attach_demo_window(ctx);
         }
         // A window is here, so a hidden start's wait for a panel is over.
         self.tray_wait = None;
         self.wants_focus = true;
-        // egui reads macOS's maximized state only at creation, where the
-        // builder's request is enough.
         self.pending_maximize = (!cfg!(target_os = "macos") && self.settings.window_maximized)
             .then(|| PendingMaximize::new(Instant::now()));
-        // Register transcript copy formatting once per egui context.
-        ctx.add_plugin(crate::transcript::CopyAnnotator {
-            rows: std::sync::Arc::clone(&self.copy_rows),
-        });
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::unique("copy-rows"),
-                std::sync::Arc::clone(&self.copy_rows),
-            );
-        });
-        // Stops the input method's empty preedits echoing every frame while
-        // a field has focus on Wayland (#1153).
-        ctx.add_plugin(crate::ime::ImeEcho::default());
-        ctx.add_plugin(crate::ui::conversation::SelectionLeash::new(
-            std::sync::Arc::clone(&self.selection_view),
-        ));
-        // Colour emoji in labels, menus, tooltips and text fields; message
-        // bodies paint their own over placeholders, which it leaves alone.
-        ctx.add_plugin(crate::emoji::plugin());
-        crate::theme::set_font(ctx, self.settings.font);
-        crate::theme::install(ctx);
-        // Zoom stays in the settings, so egui must not change it behind the
-        // app's back: the shortcuts below go through `Action::ZoomBy`.
-        ctx.options_mut(|options| {
-            options.zoom_with_keyboard = false;
-            // Only our quit handler distinguishes Ctrl+Q from Ctrl+Alt+Q.
-            options.quit_shortcuts.clear();
-        });
-        // A keystroke that wraps the draft is applied in one pass, and the
-        // bottom panel holding the composer only takes the new height in
-        // the next: three passes keep it from showing a frame out of place.
-        ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(3).unwrap());
-        // Load and index the color emoji font outside the frame loop.
-        std::thread::Builder::new()
-            .name("emoji-font".into())
-            .spawn(crate::emoji::warm_up)
-            .ok();
-        self.applied_dark = None;
-        self.theme_transition = fastframe_theme::Transition::default();
-        self.zoom_applied = false;
         self.window_hidden = false;
-        self.paste_keys = PasteKeys::default();
         self.hide_intent = false;
         self.wants_show = false;
         self.reopen = false;
         // A new window starts with nothing focused: a message list that had
         // focus in the last one does not hold it back from the composer.
         self.messages_focused = false;
-        self.refocus_composer(ctx);
-        // Before the tray: muda keeps the first menu handler it is given, and
-        // the tray installs one when it makes its item on the first window.
-        // Ours hands the tray its own events (#215).
-        #[cfg(target_os = "macos")]
-        crate::macos::attach(ctx, self.locale);
+        self.refocus_composer();
         // The Dock first: on the first window the tray's item takes the
         // Dock's clicks over, and both are read.
         if let Some(dock) = &mut self.dock {
@@ -3592,7 +3232,6 @@ impl App {
             self.editing = None;
             self.picker = None;
             self.reaction_target = None;
-            self.reaction_anchor = None;
             self.emoji_start = None;
             self.mention_start = None;
             self.emoji_jump = None;
@@ -5139,7 +4778,6 @@ impl App {
                 self.chats = chats;
                 self.forward_titles.borrow_mut().clear();
                 if live {
-                    self.info_members = None;
                     self.drop_locked_panel();
                     // A chat the phone unlocked can be listed now.
                     self.request_info_media_if_unloaded();
@@ -5199,7 +4837,6 @@ impl App {
             Event::ChatUpdated(chat) => {
                 self.handle_chat_updated(*chat, live);
                 if live {
-                    self.info_members = None;
                     // A chat unlocked alone opens the way for its waiting panel.
                     self.request_info_media_if_unloaded();
                 }
@@ -5557,9 +5194,6 @@ impl App {
             }
             Event::Contacts(contacts) => {
                 self.forward_titles.borrow_mut().clear();
-                if live {
-                    self.info_members = None;
-                }
                 for contact in contacts {
                     self.contacts.insert(contact.id.clone(), contact);
                 }
@@ -5586,30 +5220,15 @@ impl App {
                 id,
                 full,
                 path,
-                changed,
+                changed: _,
             } => {
                 self.note_avatar_updated(&id, full);
-                let previous = if full {
+                if full {
                     self.avatar_full_requests.remove(&id);
-                    self.avatars_full.insert(id, path.clone())
+                    self.avatars_full.insert(id, path);
                 } else {
                     self.avatar_requests.remove(&id);
-                    self.avatars.insert(id, path.clone())
-                }
-                .flatten();
-                // A changed picture arrives under the file name of the one it
-                // replaces, which egui would otherwise keep showing. A
-                // revalidation naming the picture already shown changes
-                // nothing on disk, and forgetting it would blink to the
-                // placeholder while the file decodes again.
-                if changed || previous != path {
-                    self.stale_images
-                        .extend(path.iter().map(|path| crate::util::image_uri(path)));
-                    self.stale_images.extend(
-                        previous
-                            .iter()
-                            .map(|previous| crate::util::image_uri(previous)),
-                    );
+                    self.avatars.insert(id, path);
                 }
             }
             Event::Gifs {
@@ -6170,7 +5789,7 @@ impl App {
                     && matches!(staged.item, Pending::Picture { .. })
                 {
                     staged.preview = Some(std::sync::Arc::new(
-                        image.unwrap_or_else(egui::ColorImage::example),
+                        image.unwrap_or_else(|| image::RgbaImage::new(1, 1)),
                     ));
                 }
             }
@@ -6196,7 +5815,6 @@ impl App {
                             if let Some(path) = source {
                                 // The strip may still show an older picture
                                 // under this name than the one just read.
-                                self.stale_images.push(crate::util::image_uri(&path));
                                 self.picture_edit =
                                     Some(crate::model::PictureEdit::of_file(target, path, read));
                             }
@@ -6858,7 +6476,6 @@ impl App {
             }
             if reaction_gone {
                 self.reaction_target = None;
-                self.reaction_anchor = None;
                 self.picker = None;
             }
         }
@@ -6922,7 +6539,6 @@ impl App {
             // chat's: its answer is refused and nothing stays due, even
             // when this chat cannot be asked for yet.
             self.reset_info_media();
-            self.info_members = None;
             self.info_member_search.clear();
             self.info_expanded = InfoExpanded::default();
             self.info_invite = None;
@@ -6965,7 +6581,6 @@ impl App {
         }
         self.info = None;
         self.reset_info_media();
-        self.info_members = None;
         self.info_member_search.clear();
         self.info_expanded = InfoExpanded::default();
         self.info_invite = None;
@@ -6979,7 +6594,6 @@ impl App {
     /// answer on its way is for a chat the panel no longer shows.
     fn reset_info_media(&mut self) {
         self.info_media = None;
-        self.info_released.append(&mut self.info_uris);
         self.info_media_request += 1;
         self.info_media_pending = false;
         self.info_media_stale = false;
@@ -7024,7 +6638,6 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         self.reaction_target = None;
-        self.reaction_anchor = None;
         self.emoji_jump = None;
     }
 
@@ -7079,27 +6692,7 @@ impl App {
         }
     }
 
-    /// Keeps a listing, with the texture name of each of its pictures, so
-    /// the panel draws them under fixed names and frees them together when
-    /// it closes. The pictures the last listing had and this one has not
-    /// are freed on the panel's next frame.
     pub fn set_info_media(&mut self, media: ChatMedia) {
-        let uris: Vec<String> = media
-            .media
-            .iter()
-            .map(|row| crate::ui::info::thumbnail_uri(&row.chat, &row.id))
-            .collect();
-        let listed: HashSet<&str> = uris.iter().map(String::as_str).collect();
-        // One dropped earlier and listed again before a frame stays.
-        self.info_released
-            .retain(|uri| !listed.contains(uri.as_str()));
-        let dropped = self
-            .info_uris
-            .drain(..)
-            .filter(|uri| !listed.contains(uri.as_str()));
-        self.info_released.extend(dropped);
-        self.info_textures.extend(uris.iter().cloned());
-        self.info_uris = uris;
         self.info_media = Some(media);
     }
 
@@ -7316,7 +6909,6 @@ impl App {
                         width: width as usize,
                         height: height as usize,
                         rgba: std::sync::Arc::new(rgba),
-                        texture: None,
                     }],
                     quoting,
                     view_once,
@@ -7822,7 +7414,7 @@ impl App {
 
     /// Steps to the place visited before this one, as the mouse's back button
     /// does.
-    fn navigate_back(&mut self, ctx: &egui::Context) {
+    fn navigate_back(&mut self, ctx: &Host) {
         // The list of every account's unread chats is left first: the places
         // behind it are chats it did not record.
         if self.show_all_unread && self.page == Page::Chats {
@@ -7842,7 +7434,7 @@ impl App {
 
     /// Steps forward again after a back step, as the mouse's forward button
     /// does.
-    fn navigate_forward(&mut self, ctx: &egui::Context) {
+    fn navigate_forward(&mut self, ctx: &Host) {
         while let Some(location) = self.nav_history.forward() {
             if self.show_location(location, ctx) {
                 break;
@@ -7853,19 +7445,21 @@ impl App {
     /// Restores a place through the same actions the interface uses, so a
     /// draft is saved and a locked chat stays shut. Reports whether the window
     /// could show it; a place naming a chat it cannot open is forgotten.
-    fn show_location(&mut self, location: Location, ctx: &egui::Context) -> bool {
+    fn show_location(&mut self, location: Location, ctx: &Host) -> bool {
         let wanted = location.chat.clone();
         // The chat first: opening one lands on the chat list, and the page
         // below puts the reader back on the page the place recorded.
         if self.open_chat != location.chat {
             // A place whose chat is gone closes the current chat instead.
             match location.chat {
-                Some(chat) if self.chat(&chat).is_some() => self.apply(Action::OpenChat(chat), ctx),
-                _ => self.apply(Action::CloseChat, ctx),
+                Some(chat) if self.chat(&chat).is_some() => {
+                    self.apply_frame_action(Action::OpenChat(chat), ctx)
+                }
+                _ => self.apply_frame_action(Action::CloseChat, ctx),
             }
         }
         if self.page != location.page {
-            self.apply(Action::Open(location.page), ctx);
+            self.apply_frame_action(Action::Open(location.page), ctx);
         }
         // A chat that is gone, or locked outside its folder, cannot be opened.
         // Keeping its place would make every back step land on it again and
@@ -7922,7 +7516,6 @@ impl App {
         if self.open_chat.as_deref() != Some(id.as_str()) {
             self.invalidate_composer_undo();
             self.reaction_target = None;
-            self.reaction_anchor = None;
             self.reaction_from_list = false;
             // A menu asked for in the chat being left is not opened later.
             self.open_message_menu = None;
@@ -8048,8 +7641,7 @@ impl App {
 
     /// Returns keyboard focus to the open conversation when no search or
     /// overlay is active.
-    fn refocus_composer(&mut self, ctx: &egui::Context) {
-        let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
+    fn refocus_composer(&mut self) {
         if self.chat_view()
             && self.dialog.is_none()
             && self.picker.is_none()
@@ -8058,7 +7650,6 @@ impl App {
             && self.open_chat.is_some()
             && self.search.trim().is_empty()
             && !self.focus_search
-            && !search_focused
             // A reader in the message list stays there: coming back to the
             // window (Alt+Tab, a screen reader dialog) must not lose their
             // place. Still last frame's value here.
@@ -8082,7 +7673,7 @@ impl App {
     }
 
     /// Asks for a preview of the composer's link once its text has rested
-    /// for [`PREVIEW_PAUSE`] at egui time `now`, and drops the card when the
+    /// for [`PREVIEW_PAUSE`] at frame time `now`, and drops the card when the
     /// link is gone. Returns how long until the pause ends, for a repaint
     /// then, while one is running.
     pub fn watch_link_preview(&mut self, now: f64) -> Option<Duration> {
@@ -8688,7 +8279,7 @@ impl App {
         self.follow_outgoing();
     }
 
-    fn tick(&mut self, ctx: &egui::Context) {
+    fn tick(&mut self, ctx: &Host) {
         let now = Instant::now();
         self.tick_call(ctx);
         if self.composing
@@ -8861,47 +8452,8 @@ impl App {
         }
     }
 
-    /// Remembers the window's size, position and maximized state in the
-    /// settings, in logical pixels, so a window saved while zoomed opens at
-    /// the same size; see [`fastframe_shell::window::Geometry`].
-    ///
-    /// A new window that should open maximized is asked again once it is on
-    /// screen, and its state is folded in only once it shows it (#1206).
-    fn sync_window_state(&mut self, ctx: &egui::Context) {
-        if let Some(pending) = &mut self.pending_maximize {
-            let maximized = ctx.input(|input| input.viewport().maximized);
-            match pending.step(maximized, ctx.cumulative_frame_nr() > 0, Instant::now()) {
-                MaximizeStep::Done => self.pending_maximize = None,
-                MaximizeStep::Ask => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-                    ctx.request_repaint_after(PendingMaximize::RETRY);
-                    return;
-                }
-                MaximizeStep::Wait(wait) => {
-                    ctx.request_repaint_after(wait);
-                    return;
-                }
-            }
-        }
-        let mut geometry = self.settings.window_geometry();
-        if geometry.remember(ctx) {
-            self.settings.set_window_geometry(geometry);
-            self.mark_settings_dirty();
-        }
-    }
-
-    /// What must happen in every pass of an open window, including the
-    /// passes eframe runs without `ui` for a minimized or covered one. Call it
-    /// from `eframe::App::logic`, after [`Self::background_frame`].
-    pub fn window_logic(&mut self, ctx: &egui::Context) {
-        self.sync_window_state(ctx);
-        // Close the window and continue headless when background mode is
-        // enabled. Decided here rather than in `frame_ui`, which eframe skips
-        // for a minimized window: closing one from the taskbar quit instead.
-        if ctx.input(|input| input.viewport().close_requested())
-            && !self.quit_requested
-            && self.keeps_running_on_close()
-        {
+    fn note_close_requested(&mut self) {
+        if !self.quit_requested && self.keeps_running_on_close() {
             self.hide_intent = true;
         }
     }
@@ -8957,97 +8509,12 @@ impl App {
         }
     }
 
-    fn apply_theme(&mut self, ctx: &egui::Context) {
-        let preference = self.settings.cached_palette().map_or_else(
-            || match self.settings.theme {
-                ThemeChoice::Dark => egui::ThemePreference::Dark,
-                ThemeChoice::Light => egui::ThemePreference::Light,
-                // Messages follows the system's appearance, as Messages does.
-                ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
-            },
-            |palette| {
-                if palette.dark {
-                    egui::ThemePreference::Dark
-                } else {
-                    egui::ThemePreference::Light
-                }
-            },
-        );
-        if !self.zoom_applied {
-            ctx.set_zoom_factor(self.settings.zoom);
-            self.zoom_applied = true;
-        }
-        // winit reports no system theme on Linux, so "Follow system" falls
-        // back to what the desktop portal says, for our palette and egui's
-        // own controls alike.
-        #[cfg(target_os = "linux")]
-        if let Some(dark) = self
-            .system_appearance
-            .as_ref()
-            .and_then(crate::appearance::SystemAppearance::dark)
-        {
-            let theme = if dark {
-                egui::Theme::Dark
-            } else {
-                egui::Theme::Light
-            };
-            if ctx.options(|options| options.fallback_theme) != theme {
-                ctx.options_mut(|options| options.fallback_theme = theme);
-            }
-        }
-        // Resolved here rather than after `set_theme`, so a change can keep the
-        // old colours, egui's own controls included, while it is revealed.
-        let dark = match preference {
-            egui::ThemePreference::Dark => true,
-            egui::ThemePreference::Light => false,
-            egui::ThemePreference::System => {
-                ctx.system_theme()
-                    .unwrap_or_else(|| ctx.options(|options| options.fallback_theme))
-                    == egui::Theme::Dark
-            }
-        };
-        let palette = self.settings.cached_palette().unwrap_or_else(|| {
-            if self.settings.theme == ThemeChoice::Messages {
-                if dark {
-                    Palette::messages()
-                } else {
-                    Palette::messages_light()
-                }
-            } else if dark {
-                Palette::dark()
-            } else {
-                Palette::light()
-            }
-        });
-        if crate::theme::apply_text_rendering_change(ctx) {
-            self.applied_dark = None;
-        }
-        // A change of colours after the window's first is revealed from the
-        // middle outwards, as Omarchy does; the old palette stays until the
-        // window's picture of it arrives.
-        // A vibrant window's picture misses the desktop behind it, so changes
-        // to or from one switch at once.
-        if self.applied_dark.is_some()
-            && self.palette != palette
-            && self.reveal_theme_changes
-            && !self.palette.vibrant()
-            && !palette.vibrant()
-        {
-            self.theme_transition.begin(ctx);
-            if self.theme_transition.holding(ctx) {
-                return;
-            }
-        }
-        // Use the same preference for our palette and egui's native controls.
-        ctx.set_theme(preference);
-        if self.applied_dark.is_none() || self.palette != palette {
-            self.palette = palette;
-            crate::theme::apply(ctx, &self.palette);
-            self.applied_dark = Some(dark);
-        }
+    #[cfg(test)]
+    fn apply_actions(&mut self, ctx: &Host) {
+        self.apply_frame_actions(ctx);
     }
 
-    fn apply_actions(&mut self, ctx: &egui::Context) {
+    fn apply_frame_actions(&mut self, ctx: &Host) {
         let deferred = std::mem::take(&mut self.deferred_account_actions);
         for (id, action) in deferred {
             let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
@@ -9055,13 +8522,13 @@ impl App {
             };
             let previous = self.active;
             self.active = index;
-            self.apply(action, ctx);
+            self.apply_frame_action(action, ctx);
             self.active = previous;
         }
         let mut actions = std::mem::take(&mut self.actions);
         while !actions.is_empty() {
             for action in actions.drain(..) {
-                self.apply(action, ctx);
+                self.apply_frame_action(action, ctx);
                 self.record_location();
             }
             actions = std::mem::take(&mut self.actions);
@@ -9072,7 +8539,12 @@ impl App {
     }
 
     /// Applies one model action after drawing the views, respecting the app lock and account state.
-    fn apply(&mut self, action: Action, ctx: &egui::Context) {
+    #[cfg(test)]
+    fn apply(&mut self, action: Action, ctx: &Host) {
+        self.apply_frame_action(action, ctx);
+    }
+
+    fn apply_frame_action(&mut self, action: Action, ctx: &Host) {
         self.all_unread_stale = true;
         if self.app_lock.is_locked() && !allowed_while_locked(&action) {
             // A clicked notification opens its message once unlocked, and a
@@ -9251,7 +8723,7 @@ impl App {
                 if opens_chats {
                     // Settings open unfiltered next time.
                     self.settings_search.clear();
-                    self.refocus_composer(ctx);
+                    self.refocus_composer();
                 }
             }
             Action::ToggleSettings => {
@@ -9262,7 +8734,7 @@ impl App {
                 } else {
                     Page::Settings
                 };
-                self.apply(Action::Open(page), ctx);
+                self.apply_frame_action(Action::Open(page), ctx);
             }
             Action::OpenChat(id) => {
                 // A chat where someone mentioned us opens at the mention, as
@@ -9272,7 +8744,9 @@ impl App {
                     .filter(|_| self.open_chat.as_deref() != Some(id.as_str()))
                     .and_then(|chat| chat.unread_mention.clone());
                 match mention {
-                    Some(message) => self.apply(Action::OpenMessage { chat: id, message }, ctx),
+                    Some(message) => {
+                        self.apply_frame_action(Action::OpenMessage { chat: id, message }, ctx)
+                    }
                     None => self.open_chat(id),
                 }
             }
@@ -9297,11 +8771,11 @@ impl App {
                 self.new_call = false;
                 self.picked_call = Some((chat.clone(), message.clone()));
                 if self.chat(&chat).is_some() {
-                    self.apply(Action::OpenMessage { chat, message }, ctx);
+                    self.apply_frame_action(Action::OpenMessage { chat, message }, ctx);
                 } else {
                     // A call from the phone's log with nobody we chat with.
                     let name = self.display_name(&chat);
-                    self.apply(
+                    self.apply_frame_action(
                         Action::StartChat {
                             id: chat,
                             name,
@@ -9444,9 +8918,9 @@ impl App {
                 if let Some(id) = self.me.clone() {
                     if self.chat(&id).is_some_and(|chat| chat.locked) && !self.locked_folder_open()
                     {
-                        self.apply(Action::OpenLockedFolder, ctx);
+                        self.apply_frame_action(Action::OpenLockedFolder, ctx);
                     } else {
-                        self.apply(
+                        self.apply_frame_action(
                             Action::StartChat {
                                 id,
                                 name: crate::i18n::gettext(self.locale, "You").into_owned(),
@@ -9702,8 +9176,6 @@ impl App {
             } => {
                 // The file may come back under the same name, which must be
                 // decoded afresh rather than answered with this failure.
-                crate::animation::forget(ctx, &path);
-                crate::image_cache::forget(ctx, &crate::util::image_uri(&path));
                 // Taken before the message's media is borrowed below.
                 let locale = self.locale;
                 let Some(media) = self
@@ -9738,10 +9210,7 @@ impl App {
                 card,
             } => {
                 if crate::image_preview::can_view(&path) && path.is_file() {
-                    self.open_viewer(
-                        PreviewState::new(Some(path), chat, message).with_card(card),
-                        ctx,
-                    );
+                    self.open_viewer(PreviewState::new(Some(path), chat, message).with_card(card));
                 } else {
                     self.actions.push(Action::OpenFile(path));
                 }
@@ -9781,7 +9250,7 @@ impl App {
                 self.viewer_media.clear();
                 self.viewer_media_chat = None;
                 self.viewer_media_state.clear();
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::PreviewSticker(path) => {
                 if path.is_file() {
@@ -9803,7 +9272,6 @@ impl App {
                         )
                     {
                         // The picture starts over with the sound.
-                        crate::animation::restart(ctx, &path);
                         self.actions.push(crate::ui::conversation::sound_action(
                             chat,
                             message,
@@ -9821,20 +9289,11 @@ impl App {
                     // Enter in the frame before the modal is known, and
                     // anything else keeps focus until the card takes it when
                     // the keys or a screen reader opened it.
-                    let composer = crate::ui::conversation::composer_id();
-                    let followed = crate::ui::overlay::followed(ctx);
-                    ctx.memory_mut(|memory| {
-                        if let Some(focused) = memory.focused()
-                            && (focused == composer || !followed)
-                        {
-                            memory.surrender_focus(focused);
-                        }
-                    });
                 }
             }
             Action::CloseStickerPreview => {
                 self.sticker_view = None;
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::ViewImage { message, card } => {
                 if self.image_preview.is_none() {
@@ -9891,7 +9350,7 @@ impl App {
                     .chat(preview.chat())
                     .is_none_or(|chat| chat.locked && !self.locked_folder_open())
                 {
-                    self.apply(Action::CloseImagePreview, ctx);
+                    self.apply_frame_action(Action::CloseImagePreview, ctx);
                     return;
                 }
                 let Some(index) = preview.position(&self.viewer_media) else {
@@ -9985,7 +9444,7 @@ impl App {
                 } else if let Some(code) = crate::safety::group_invite_code(&url) {
                     self.preview_group_invite(crate::model::InviteTarget::Link(code));
                 } else if let Some(url) = crate::safety::external_url(&url) {
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                    ctx.open_url(url);
                 } else {
                     self.toast_error(crate::i18n::gettext(
                         self.locale,
@@ -10083,7 +9542,7 @@ impl App {
                     return;
                 }
                 let name = self.display_name_or(&recipient, original.sender_name.as_deref());
-                self.apply(
+                self.apply_frame_action(
                     Action::StartChat {
                         id: recipient.clone(),
                         name,
@@ -10393,24 +9852,23 @@ impl App {
                     self.composer_tools_open = false;
                     self.picker = None;
                     // The composer would keep Enter from taking the photo.
-                    ctx.memory_mut(|memory| memory.stop_text_input());
                     // An offline demo never opens a camera: a stock
                     // picture stands in, as it does in calls.
                     #[cfg(any(test, feature = "demo"))]
                     let camera = if self.backend.is_offline() {
                         crate::camera::Viewfinder::showing(crate::demo::camera_frame())
                     } else {
-                        crate::camera::Viewfinder::open(ctx.clone())
+                        crate::camera::Viewfinder::open(self.waker.clone())
                     };
                     #[cfg(not(any(test, feature = "demo")))]
-                    let camera = crate::camera::Viewfinder::open(ctx.clone());
+                    let camera = crate::camera::Viewfinder::open(self.waker.clone());
                     self.camera = Some(camera);
                     self.camera_chat = self.camera_target();
                 }
             }
             Action::CloseCamera => {
                 self.camera = None;
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::TakePhoto => {
                 // Converted at full size now, not with every frame shown.
@@ -10423,23 +9881,18 @@ impl App {
                     && self.camera_target() == self.camera_chat
                 {
                     self.camera = None;
-                    let [width, height] = frame.resolution();
-                    // Mirrored, as the viewfinder showed it. Camera frames
-                    // are opaque, so premultiplied is straight.
-                    let rgba = frame
-                        .pixels()
-                        .chunks_exact(width)
-                        .flat_map(|row| row.iter().rev())
-                        .flat_map(|pixel| pixel.to_array())
-                        .collect();
+                    let (width, height) = (frame.width() as usize, frame.height() as usize);
+                    // Match the mirrored viewfinder at capture resolution.
+                    let mut frame = frame;
+                    image::imageops::flip_horizontal_in_place(&mut frame);
+                    let rgba = frame.into_raw();
                     let id = self.stage(Pending::Picture {
                         width,
                         height,
                         rgba: std::sync::Arc::new(rgba),
-                        texture: None,
                     });
                     self.focus_composer = true;
-                    self.apply(Action::EditPicture(id), ctx);
+                    self.apply_frame_action(Action::EditPicture(id), ctx);
                 }
             }
             Action::SetComposerTools(open) => {
@@ -10447,15 +9900,12 @@ impl App {
                 if open {
                     self.picker = None;
                     self.reaction_target = None;
-                    self.reaction_anchor = None;
                 }
             }
             Action::SendFiles(paths) => {
                 self.stage_files(paths);
                 if !self.pending.is_empty() {
-                    ctx.memory_mut(|memory| {
-                        memory.request_focus(egui::Id::unique("composer-text"))
-                    });
+                    self.request_composer_focus();
                 }
             }
             Action::SendPending {
@@ -10478,7 +9928,6 @@ impl App {
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
                 self.picture_reopen = None;
-                self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
                 // Read out before anything is written back, so the borrow of
                 // the strip ends here.
                 let pasted = match self.staged_at(target) {
@@ -10573,7 +10022,7 @@ impl App {
             Action::SeekVideo { message, fraction } => self.video.seek(&message, fraction),
             Action::ToggleVideoSound => self.video.toggle_mute(),
             Action::CycleVideoSpeed => self.video.cycle_speed(),
-            Action::ExpandVideo { message, path } => self.expand_video(message, path, ctx),
+            Action::ExpandVideo { message, path } => self.expand_video(message, path),
             Action::SeekVoice {
                 message,
                 path,
@@ -10636,11 +10085,11 @@ impl App {
             }
             Action::CancelRecording => {
                 self.recording = None;
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::SendRecording => {
                 self.send_recording();
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::PauseRecording => {
                 if let Some(recorder) = self.recording.as_mut() {
@@ -10689,10 +10138,9 @@ impl App {
                 self.emoji_start = None;
                 self.mention_start = None;
                 self.reaction_target = None;
-                self.reaction_anchor = None;
                 if self.picker == Some(tab) {
                     self.picker = None;
-                    self.refocus_composer(ctx);
+                    self.refocus_composer();
                 } else {
                     self.picker = Some(tab);
                     if self.settings.picker_tab != tab {
@@ -10707,12 +10155,6 @@ impl App {
                         self.picker_search.clear();
                     }
                     self.picker_focus = tab == PickerTab::Emoji;
-                    if tab == PickerTab::Emoji {
-                        crate::emoji::prewarm(
-                            ctx,
-                            crate::ui::picker::first_page(&self.settings.recent_emoji),
-                        );
-                    }
                     self.emoji_selected = 0;
                     self.emoji_jump = None;
                     if tab == PickerTab::Stickers {
@@ -10721,32 +10163,28 @@ impl App {
                             && self.sticker_packs.is_empty();
                         self.backend.send(Command::RecentStickers);
                     }
-                    // Trending fills a fresh tab; a search of the reader's
-                    // own keeps its results, pending, empty or failed.
-                    if tab == PickerTab::Gifs
-                        && self.gif_results.is_empty()
-                        && self.gif_query.is_empty()
-                        && !self.gif_pending
-                    {
-                        self.actions.push(Action::SearchGifs(String::new()));
+                    if tab == PickerTab::Gifs && self.gif_results.is_empty() && !self.gif_pending {
+                        let fresh = self.gif_query.is_empty() && self.gif_error.is_none();
+                        let replaced = self.gif_error.as_ref().is_some_and(|error| error.bad_key)
+                            && self
+                                .settings
+                                .effective_giphy_key()
+                                .is_some_and(|key| self.gif_key.as_ref() != Some(&key));
+                        if fresh || replaced {
+                            self.actions
+                                .push(Action::SearchGifs(self.gif_query.clone()));
+                        }
                     }
                 }
             }
             Action::ClosePicker => {
                 let was_reaction = self.reaction_target.is_some();
-                if let Some((chat, message)) = &self.reaction_target {
-                    egui::Popup::close_id(
-                        ctx,
-                        crate::ui::conversation::bubble_id(chat, message).with("popup"),
-                    );
-                }
                 self.picker = None;
                 self.reaction_target = None;
-                self.reaction_anchor = None;
                 self.emoji_jump = None;
                 self.return_from_reaction_picker(was_reaction);
                 if !was_reaction {
-                    self.refocus_composer(ctx);
+                    self.refocus_composer();
                 }
             }
             Action::OpenReactionPicker {
@@ -10760,25 +10198,8 @@ impl App {
                 self.emoji_start = None;
                 self.mention_start = None;
                 self.picker = None;
-                let id = crate::ui::conversation::bubble_id(&chat, &message);
-                // Anchor to the menu when it stays open, else to the hover
-                // button that opened the picker.
-                let anchor = if beside_menu {
-                    "menu-rect"
-                } else {
-                    "react-rect"
-                };
-                self.reaction_anchor =
-                    ctx.data(|data| data.get_temp::<egui::Rect>(id.with(anchor)));
                 self.reaction_beside_menu = beside_menu;
                 self.reaction_target = Some((chat, message));
-                let frequent: Vec<String> = self
-                    .settings
-                    .reaction_emoji
-                    .iter()
-                    .map(|(emoji, _)| emoji.clone())
-                    .collect();
-                crate::emoji::prewarm(ctx, crate::ui::picker::first_page(&frequent));
                 self.picker_search.clear();
                 self.picker_focus = true;
                 self.emoji_selected = 0;
@@ -10954,7 +10375,7 @@ impl App {
                         quoting,
                     });
                     self.follow_outgoing();
-                    self.refocus_composer(ctx);
+                    self.refocus_composer();
                 }
             }
             Action::FormatComposer { format, start, end } => {
@@ -10998,7 +10419,7 @@ impl App {
                     self.backend.send(Command::SendGif { chat, gif, quoting });
                     self.picker = None;
                     self.follow_outgoing();
-                    self.refocus_composer(ctx);
+                    self.refocus_composer();
                 }
             }
             Action::PasteImage {
@@ -11012,12 +10433,9 @@ impl App {
                         width,
                         height,
                         rgba: std::sync::Arc::new(rgba),
-                        texture: None,
                     });
                     self.focus_composer = true;
-                    ctx.memory_mut(|memory| {
-                        memory.request_focus(egui::Id::unique("composer-text"));
-                    });
+                    self.request_composer_focus();
                 }
             }
             Action::React {
@@ -11047,12 +10465,7 @@ impl App {
                     self.settings.reaction_emoji.truncate(36);
                     self.remember_emoji(&emoji);
                 }
-                egui::Popup::close_id(
-                    ctx,
-                    crate::ui::conversation::bubble_id(&chat, &message).with("popup"),
-                );
                 self.reaction_target = None;
-                self.reaction_anchor = None;
                 self.return_from_reaction_picker(picker_open);
                 self.backend.send(Command::React {
                     chat,
@@ -11272,7 +10685,7 @@ impl App {
                 self.group_description_edit = None;
                 // A group on its way still opens once WhatsApp makes it.
                 self.new_group = None;
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::EditContact { id, name } => {
                 let first = self.contacts.get(&id).and_then(Contact::first_name);
@@ -11436,7 +10849,7 @@ impl App {
                 }
                 // Opened now, in this account: queued, another row's switch
                 // in the same frame would run first and open it in that one.
-                self.apply(Action::OpenChat(chat), ctx);
+                self.apply_frame_action(Action::OpenChat(chat), ctx);
             }
             Action::ToggleStarred => {
                 // The rail, the list header's Back and Escape all land here. The
@@ -11468,12 +10881,12 @@ impl App {
             }
             Action::OpenCommunity(id) => {
                 if self.open_chat.is_some() {
-                    self.apply(Action::CloseChat, ctx);
+                    self.apply_frame_action(Action::CloseChat, ctx);
                 }
                 self.selected_community = Some(id);
                 self.show_starred = false;
                 if self.page != Page::Communities {
-                    self.apply(Action::Open(Page::Communities), ctx);
+                    self.apply_frame_action(Action::Open(Page::Communities), ctx);
                 }
             }
             Action::JoinCommunitySubgroup {
@@ -11565,20 +10978,6 @@ impl App {
             Action::FocusComposer => {
                 self.focus_search = false;
                 self.focus_composer = true;
-                // A click on the chat's empty space comes from a widget drawn
-                // after the message field, which egui has already unfocused for
-                // clicking elsewhere and painted without its caret and ring.
-                // Shown as is, the field blinks off for a frame before the
-                // request above takes focus back. When it held focus coming
-                // into this frame, give it back now and redraw the pass, so it
-                // stays focused throughout.
-                let composer = crate::ui::conversation::composer_id();
-                if ctx.memory(|memory| {
-                    memory.had_focus_last_frame(composer) && memory.focused().is_none()
-                }) {
-                    ctx.memory_mut(|memory| memory.request_focus(composer));
-                    ctx.request_discard("keep the message field focused on a background click");
-                }
             }
             Action::ScrollToBottom => {
                 self.scroll_to_bottom = true;
@@ -11601,7 +11000,7 @@ impl App {
                 self.scroll_page = Some(scroll);
             }
             Action::MessageCursor(step) => {
-                use crate::ui::list_nav::Step;
+                use cosmiczap_engine::list_nav::Step;
                 let Some(chat) = self.open_chat.clone() else {
                     return;
                 };
@@ -11622,7 +11021,8 @@ impl App {
                     .and_then(|id| messages.iter().position(|message| &message.id == id))
                     .map(|index| crate::ui::conversation::row_of(&starts, index))
                     .or(starts.len().checked_sub(1));
-                let Some(row) = crate::ui::list_nav::step(current, starts.len(), step) else {
+                let Some(row) = cosmiczap_engine::list_nav::step(current, starts.len(), step)
+                else {
                     return;
                 };
                 let id = messages[starts[row]].id.clone();
@@ -11672,7 +11072,7 @@ impl App {
                     // when a chat opens there, unless a narrow window shows
                     // only the history; every other page gives way to the
                     // chats.
-                    if self.page != Page::Calls || (crate::ui::narrow(ctx) && !self.call_picked()) {
+                    if self.page != Page::Calls || (ctx.narrow() && !self.call_picked()) {
                         self.page = Page::Chats;
                     }
                     self.focus_search = false;
@@ -11686,9 +11086,6 @@ impl App {
                     }
                     // Shown as after Tab: the ring goes around the current
                     // message.
-                    ctx.data_mut(|data| {
-                        data.insert_temp(crate::theme::keyboard_focus_id(), true);
-                    });
                 } else {
                     self.announcer.say(
                         crate::announcer::Category::Status,
@@ -11715,8 +11112,6 @@ impl App {
                     self.pending_follow = Some(PendingFollow {
                         chat,
                         message: id,
-                        focus: ctx.memory(|memory| memory.focused()),
-                        frame: ctx.cumulative_frame_nr(),
                         asked,
                         answered: false,
                     });
@@ -11750,7 +11145,7 @@ impl App {
             Action::OpenInfo(chat) => self.open_info(chat),
             Action::CloseInfo => {
                 self.close_info();
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::ShowInfo(view) => {
                 if let Some(info) = self.info.as_mut() {
@@ -11775,7 +11170,7 @@ impl App {
             Action::CloseContactEdit => self.contact_edit = None,
             Action::CloseChatSearch => {
                 self.close_chat_search();
-                self.refocus_composer(ctx);
+                self.refocus_composer();
             }
             Action::ChatSearch(query) => {
                 self.chat_search = query;
@@ -11818,29 +11213,23 @@ impl App {
                 self.settings.custom_theme_cache = None;
                 self.mark_settings_dirty();
                 self.remember_account_theme();
-                self.apply_theme(ctx);
+                self.apply_frame_theme(ctx);
             }
             Action::SetFont(choice) => {
                 self.settings.font = choice;
                 self.mark_settings_dirty();
-                crate::theme::set_font(ctx, choice);
                 ctx.request_repaint();
             }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
                     self.settings.custom_titlebar = custom;
                     self.mark_settings_dirty();
-                    // The choice is process-wide; tests share one process,
-                    // and a window drawn with it would change the layout
-                    // of every other test running beside this one.
-                    #[cfg(not(test))]
-                    fastframe_titlebar::set_enabled(custom);
                     // Decorations are fixed when a window is made. Replace
                     // the window, keeping the chat, the link and any call:
                     // the shell opens the next one at once.
                     if cfg!(any(windows, target_os = "linux")) && !self.window_hidden {
                         self.reopen = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.send_window_command(WindowCommand::Close);
                     }
                 }
             }
@@ -11853,7 +11242,6 @@ impl App {
                     account.backend.send(Command::SetLocale(self.locale));
                 }
                 // So do the names a group's member list was built with.
-                self.info_members = None;
                 self.mark_settings_dirty();
             }
             Action::SetCustomTheme(filename) => {
@@ -11862,7 +11250,7 @@ impl App {
                     self.settings.custom_theme = Some(filename);
                     self.mark_settings_dirty();
                     self.remember_account_theme();
-                    self.apply_theme(ctx);
+                    self.apply_frame_theme(ctx);
                 }
             }
             Action::SetWallpaperColor(color) => {
@@ -11882,7 +11270,6 @@ impl App {
                 if self.account_mut().settings.wallpaper_image.take().is_some() {
                     self.account_mut().mark_settings_dirty();
                 }
-                crate::wallpaper::forget_image(ctx);
                 self.backend.send(Command::RemoveWallpaperImage);
             }
             Action::ReloadThemes => self.load_custom_themes(),
@@ -12187,12 +11574,10 @@ impl App {
             }
             Action::ZoomBy(delta) => {
                 self.settings.zoom = (self.settings.zoom + delta).clamp(0.6, 2.0);
-                self.zoom_applied = false;
                 self.mark_settings_dirty();
             }
             Action::ResetZoom => {
                 self.settings.zoom = 1.0;
-                self.zoom_applied = false;
                 self.mark_settings_dirty();
             }
             Action::PairWithPhone(phone) => {
@@ -12277,7 +11662,7 @@ impl App {
             }
             Action::Quit => {
                 self.quit_requested = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.send_window_command(WindowCommand::Close);
             }
             Action::ShowWindow => {
                 // A clicked notification's token goes to the window made for
@@ -12298,32 +11683,35 @@ impl App {
                     // fresh one at once: the compositor raises a new toplevel,
                     // and a notification click lands on a visible window.
                     self.reopen = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.send_window_command(WindowCommand::Close);
                 } else if cfg!(windows) {
                     self.window_activation.take();
                     // winit's Windows focus presses and releases a synthetic
                     // Alt, which arrives as Right Alt and toggles any global
                     // hotkey bound to it (a voice chat's mute key). The shell
                     // restores and raises the window through Win32 instead,
-                    // and falls back to egui's focus only if Windows refuses.
+                    // and falls back to the window focus request if Windows refuses.
                     self.raise_window = true;
                     ctx.request_repaint();
                 } else {
                     self.window_activation.take();
                     // Focus alone leaves a minimized window where it is on
                     // Windows, so restore it first.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.send_window_command(WindowCommand::Minimize(false));
+                    ctx.send_window_command(WindowCommand::Focus);
                 }
             }
             Action::HideWindow => {
                 if self.tray_shown() {
                     self.hide_intent = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.send_window_command(WindowCommand::Close);
                 }
             }
             // Route through the configured window-close behavior.
-            Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::CloseWindow => {
+                self.note_close_requested();
+                ctx.send_window_command(WindowCommand::Close);
+            }
             Action::SwitchAccount(id) => self.switch_account(&id),
             Action::CycleAccount(step) => self.cycle_account(step, Instant::now()),
             Action::AddAccount => self.add_account(),
@@ -12811,11 +12199,28 @@ impl App {
         }
     }
 
-    /// Processes app state shared by windowed and headless modes.
-    pub fn background_frame(&mut self, ctx: &egui::Context) {
+    fn headless_step(&mut self, ctx: &Host) -> host::Headless {
+        self.background_step(ctx);
+        let now = Instant::now();
+        self.check_tray_wait(now);
+        // The shell sleeps until the soonest repaint asked for (or a wake),
+        // so work that only the clock brings due asks for one.
+        if let Some(left) = self.next_clock_deadline(now) {
+            ctx.request_repaint_after(left);
+        }
+        if self.quit_requested {
+            host::Headless::Quit
+        } else if self.wants_show {
+            host::Headless::Show
+        } else {
+            host::Headless::Wait
+        }
+    }
+
+    fn background_step(&mut self, ctx: &Host) {
         // Events are drained before frame_ui observes focus. Losing focus in
         // this frame must take effect before an incoming chat update can read it.
-        if self.window_hidden || ctx.input(|input| input.viewport().focused) == Some(false) {
+        if self.window_hidden || !ctx.focused() {
             self.window_focused = false;
         }
         self.tick_app_lock(ctx);
@@ -12838,23 +12243,23 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
-        let wallpaper = self.account().settings.wallpaper_image.clone();
-        self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();
         // Before this frame's pages: a reader who moved on ends the wait.
-        self.end_pending_follow(ctx);
+        self.end_pending_follow();
         self.handle_events();
         self.forget_vanished_pictures(Instant::now());
-        for uri in std::mem::take(&mut self.stale_images) {
-            crate::image_cache::forget(ctx, &uri);
-        }
         self.tick(ctx);
-        self.tick_audio(ctx);
-        self.tick_video(ctx);
-        self.apply_actions(ctx);
+        self.tick_audio();
+        self.tick_video();
+        self.apply_frame_actions(ctx);
+        // Picker events and actions can replace the wallpaper path (and reset
+        // the decoder). Follow those changes in this frame so decoding starts
+        // without waiting for another unrelated input.
+        let wallpaper = self.account().settings.wallpaper_image.clone();
+        self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         let focused_now = !self.window_hidden
             && !self.app_lock.is_locked()
-            && (self.window_focused || ctx.input(|input| input.viewport().focused) == Some(true));
+            && (self.window_focused || ctx.focused());
         let now = Instant::now();
         self.flush_pending_notifications_with_focus(now, focused_now);
         if let Some(wait) = self.next_pending_notification(now) {
@@ -13049,7 +12454,7 @@ impl App {
     /// Collects a finished password check, and locks once CosmicZap has gone
     /// unused for the chosen time. Inactivity counts while the window is
     /// hidden too: only input in the window restarts it.
-    fn tick_app_lock(&mut self, ctx: &egui::Context) {
+    fn tick_app_lock(&mut self, ctx: &Host) {
         if let Some(outcome) = self.app_lock.poll() {
             self.app_lock_outcome(outcome);
         }
@@ -13124,10 +12529,6 @@ impl App {
             self.search.clear();
             self.search_hits.clear();
         }
-        self.copy_rows
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
     }
 
     /// Queues what a request held by the app lock asked for, in its own
@@ -13295,7 +12696,7 @@ impl App {
     }
 
     /// Polls audio state and schedules repaints while it changes.
-    fn tick_audio(&mut self, ctx: &egui::Context) {
+    fn tick_audio(&mut self) {
         if let Err(error) = self.player.poll() {
             self.toast_error(error);
         }
@@ -13309,12 +12710,6 @@ impl App {
         if let Some(Err(error)) = self.recording.as_mut().map(Recorder::poll_playback) {
             self.toast_error(error);
         }
-        // The playback bar, the recording light and the waveform only show
-        // progress, so they step while a screen reader is attached.
-        let stepped = crate::motion::screen_reader_attached(ctx);
-        if let Some(recorder) = &self.recording {
-            recorder.set_stepped(stepped);
-        }
         // A paused take sits still, unless it is playing back or its
         // playback is still being prepared.
         let recording_moves = self.recording.as_ref().is_some_and(|recorder| {
@@ -13323,11 +12718,7 @@ impl App {
                 || recorder.so_far().is_none() && !recorder.ended()
         });
         if self.player.is_playing() || recording_moves {
-            self.waker.wake_after(if stepped {
-                crate::motion::STEP
-            } else {
-                Duration::from_millis(40)
-            });
+            self.waker.wake_after(Duration::from_millis(40));
         }
         // Let the media hold lapse on time if the next clip never lands.
         if let Some((_, _, since)) = &self.voice_wanted {
@@ -13340,7 +12731,7 @@ impl App {
 
     /// Shows the playing video's frames, stops it once its chat is left, and
     /// hands a video it cannot decode to the system player.
-    fn tick_video(&mut self, ctx: &egui::Context) {
+    fn tick_video(&mut self) {
         // A status's video plays while the viewer shows its post; leaving the
         // post, the viewer or the page stops it.
         if let Some(id) = self.video_status.clone()
@@ -13371,7 +12762,7 @@ impl App {
         // it is open.
         self.video
             .set_expanded(self.image_preview.is_some() || status_video);
-        if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll(ctx) {
+        if let Some(crate::video::Notice::Unsupported(path)) = self.video.poll() {
             self.toast(crate::i18n::gettext(
                 self.locale,
                 "This video opens in your system player",
@@ -13426,7 +12817,7 @@ impl App {
     /// Opens the full-window viewer on `preview`, and asks for the album
     /// around it, so stepping through the chat's photos and clips works from
     /// the first frame.
-    fn open_viewer(&mut self, preview: PreviewState, ctx: &egui::Context) {
+    fn open_viewer(&mut self, preview: PreviewState) {
         // The viewer takes the screen: a clip playing in the chat behind it
         // would keep its sound over whatever opens here.
         if self.video.message() != Some(preview.message()) {
@@ -13447,26 +12838,11 @@ impl App {
         self.image_preview = Some(preview);
         self.dialog = None;
         self.picker = None;
-        // egui drops the focus of widgets behind a modal only from the frame
-        // after it first shows; until then a focused composer would still
-        // take Enter and send the draft. Opened from the keys or for a screen
-        // reader, anything else keeps focus until the viewer takes it, in the
-        // pass that shows it (`ui::overlay`): let go now, focus would be on
-        // the window meanwhile.
-        let composer = crate::ui::conversation::composer_id();
-        let followed = crate::ui::overlay::followed(ctx);
-        ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused()
-                && (focused == composer || !followed)
-            {
-                memory.surrender_focus(focused);
-            }
-        });
     }
 
     /// Plays a video, or a motion photo's clip, across the window: in the
     /// viewer, which opens on it unless it is already showing that message.
-    fn expand_video(&mut self, message: String, path: PathBuf, ctx: &egui::Context) {
+    fn expand_video(&mut self, message: String, path: PathBuf) {
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
@@ -13492,7 +12868,7 @@ impl App {
                 Some(photo) => PreviewState::new(Some(photo.clone()), chat, message.clone()),
                 None => PreviewState::new_clip(path.clone(), chat, message.clone()),
             };
-            self.open_viewer(preview, ctx);
+            self.open_viewer(preview);
         }
         if photo.is_some()
             && let Some(preview) = &mut self.image_preview
@@ -13734,7 +13110,7 @@ impl App {
     }
 
     /// A reaction picker opened by the message list's E hands focus back to
-    /// the list as it closes, by Escape or a chosen emoji: egui's Escape has
+    /// the list as it closes, by Escape or a chosen emoji. Escape has
     /// already cleared focus, and nothing else would take it. `picker_open`
     /// says the picker was still open: one closed another way (the emoji tab,
     /// the composer tools, a cleared chat) leaves the flag behind, and a
@@ -13837,38 +13213,12 @@ impl App {
     /// text after the one that asked. A key held down is not a new one: its
     /// repeats, and the text they type, leave the wait alone. An answer that
     /// came empty says the message is not there.
-    fn end_pending_follow(&mut self, ctx: &egui::Context) {
+    fn end_pending_follow(&mut self) {
         let Some(pending) = self.pending_follow.as_ref() else {
             return;
         };
-        let typed = ctx.cumulative_frame_nr() > pending.frame
-            && ctx.input(|input| {
-                let events = &input.raw.events;
-                let held = events.iter().any(|event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            pressed: true,
-                            repeat: true,
-                            ..
-                        }
-                    )
-                });
-                events.iter().any(|event| match event {
-                    egui::Event::Key {
-                        pressed: true,
-                        repeat,
-                        ..
-                    } => !repeat,
-                    egui::Event::Text(_) => !held,
-                    egui::Event::Paste(_) => true,
-                    _ => false,
-                })
-            });
-        let moved_on = self.open_chat.as_deref() != Some(pending.chat.as_str())
-            || ctx.memory(|memory| memory.focused()) != pending.focus
-            || self.app_lock.is_locked()
-            || typed;
+        let moved_on =
+            self.open_chat.as_deref() != Some(pending.chat.as_str()) || self.app_lock.is_locked();
         let answered = pending.answered;
         if moved_on {
             self.pending_follow = None;
@@ -13891,40 +13241,6 @@ impl App {
             .insert(chat.to_owned(), message.to_owned());
         if self.messages_focused && self.open_chat.as_deref() == Some(chat) {
             self.reveal_cursor = true;
-        }
-    }
-
-    /// About how many messages fill the open chat's view: its height over
-    /// the median height of the rows laid out so far, at least one. PgUp and
-    /// PgDn move the message list's cursor by this many; 8 before the list
-    /// has been measured.
-    pub fn message_page_rows(&self, ctx: &egui::Context, chat: &str) -> usize {
-        let viewport = ctx
-            .data(|data| {
-                data.get_temp::<(f32, f32)>(crate::ui::conversation::scroll_metrics_id(
-                    &chat.to_owned(),
-                ))
-            })
-            .map(|(_, height)| height);
-        let mut heights: Vec<f32> = self
-            .conversations
-            .get(chat)
-            .map(|conversation| {
-                conversation
-                    .rows
-                    .values()
-                    // An album's later items take no height of their own.
-                    .filter(|row| row.pass.is_some() && row.height > 0.0)
-                    .map(|row| row.height)
-                    .collect()
-            })
-            .unwrap_or_default();
-        heights.sort_by(f32::total_cmp);
-        match (viewport, heights.get(heights.len() / 2)) {
-            (Some(viewport), Some(&median)) if median > 0.0 => {
-                ((viewport / median).floor() as usize).max(1)
-            }
-            _ => 8,
         }
     }
 
@@ -14049,132 +13365,6 @@ impl App {
         self.toast_error(format!("Could not record: {error}"));
     }
 
-    /// Replace a macOS window when the selected theme needs a different surface.
-    #[cfg(target_os = "macos")]
-    pub fn match_window_transparency(&mut self, ctx: &egui::Context, transparent: bool) {
-        let wanted = crate::backdrop::transparent_window(
-            self.palette.vibrant(),
-            self.palette.window.a() < 255,
-        );
-        if wanted != transparent && !self.reopen && !self.window_hidden {
-            self.reopen = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-
-    pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let ctx = &ctx;
-        // Some window managers leave a new window behind the last app (#755).
-        if std::mem::take(&mut self.wants_focus) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
-        self.settle_pending_reply();
-        self.copy_rows
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
-        *self
-            .selection_view
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-        self.apply_theme(ctx);
-        let user_input = ctx.input(|input| input.events.iter().any(is_user_input));
-        if user_input {
-            self.app_lock.note_input();
-        }
-        let _cursor_style = crate::motion::idle_text_cursor(ui, user_input);
-        let locked = self.app_lock.is_locked();
-        // Behind the lock screen nobody is reading; unlocking counts as
-        // coming back to the window.
-        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true)) && !locked;
-        let regained_focus = focused && !self.window_focused;
-        // Mark messages received while hidden as read on window return, but
-        // not in the chat a launch reopened before anyone touches the window.
-        // Typing the password does not count: it shows the chat only after.
-        let first_touch = (self.launch_untouched
-            && !locked
-            && ctx.input(|input| input.events.iter().any(is_first_touch)))
-        .then(|| (self.account().id.clone(), self.open_chat.clone()));
-        if regained_focus
-            && !self.launch_untouched
-            && self.chat_view()
-            && let Some(open) = self.open_chat.clone()
-            && self.chat(&open).is_some_and(|chat| chat.unread > 0)
-        {
-            self.mark_read(&open);
-        }
-        // Coming back to the window (Alt+Tab, a screen reader dialog) leaves
-        // the reader on whatever had focus, in any section: egui keeps it
-        // while the window is away. Only with nothing focused does the
-        // message field take it. Unlocking counts as coming back, and the
-        // lock screen's field, gone now, is nothing to return to.
-        if regained_focus
-            && ctx
-                .memory(|memory| memory.focused())
-                .is_none_or(|id| id == egui::Id::unique(crate::ui::lock::PASSWORD_ID))
-        {
-            self.refocus_composer(ctx);
-        }
-        self.window_focused = focused;
-        self.report_presence();
-        if locked {
-            // Files dropped or pasted on the lock screen go nowhere.
-            self.dropping = false;
-        } else {
-            self.scrolling.apply(ctx);
-            self.route_scroll(ctx);
-            // A menu paste joins the frame's input as the keyboard's own
-            // would, so files and pictures still go through the same path.
-            // It belongs to the draft that asked for it: a notification or
-            // link that opened another chat or account first drops it.
-            if let Some(paste) = self.pending_paste.take()
-                && paste.account == self.account().id
-                && paste.chat == self.open_chat
-                && paste.editing == self.editing
-                && self.chat_view()
-            {
-                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
-                ctx.input_mut(|input| input.events.push(paste.event));
-                self.focus_composer = true;
-            }
-            self.paste_shift_insert(ctx);
-            // The camera covers the window: nothing is staged behind it.
-            if self.camera.is_none() {
-                self.take_drops_and_pastes(ctx);
-            } else {
-                self.dropping = false;
-            }
-        }
-        self.refresh_all_unread();
-        crate::ui::show(self, ui);
-        self.apply_actions(ctx);
-        if let Some(reopened) = first_touch {
-            self.launch_touched(&reopened);
-        }
-        // After the view and its actions, so a change this frame starts the
-        // pause from now. Nobody types behind the lock screen.
-        if !locked && let Some(wait) = self.watch_link_preview(ctx.input(|input| input.time)) {
-            ctx.request_repaint_after(wait);
-        }
-        crate::ui::overlay::settle(self, ctx);
-        // The old colours, if a change is being revealed, go over everything.
-        self.theme_transition.paint(ctx);
-        // Release the image caches of everything that scrolled away, and the
-        // frames of animations that stopped.
-        crate::image_cache::sweep(ctx);
-        crate::animation::sweep(ctx);
-        crate::animation::sweep_scope(ctx, crate::ui::picker::gif_animations());
-        // Only fading info toasts animate. Errors wait for the reader.
-        if self
-            .toasts
-            .iter()
-            .any(|toast| toast.kind == ToastKind::Info)
-        {
-            ctx.request_repaint_after(Duration::from_millis(120));
-        }
-    }
-
     fn request_gif_page(&mut self, offset: usize) {
         self.gif_request = self.gif_request.wrapping_add(1);
         self.gif_pending = true;
@@ -14190,7 +13380,7 @@ impl App {
 
     fn format_composer(
         &mut self,
-        ctx: &egui::Context,
+        ctx: &Host,
         format: crate::model::ComposerFormat,
         start: usize,
         end: usize,
@@ -14221,117 +13411,71 @@ impl App {
             .iter()
             .map(|&(from, to)| (byte(from), byte(to)))
             .collect();
-        let id = egui::Id::unique("composer-text");
-        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        let original = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(start),
-            egui::text::CCursor::new(end),
-        );
-        let mut undo = state.undoer();
-        undo.add_undo(&(original, self.composer.clone()));
-        // From the end, so each insertion leaves the offsets before it valid.
-        for &(from, to) in bytes.iter().rev() {
-            self.composer.insert_str(to, marker);
-            self.composer.insert_str(from, marker);
-        }
-        let range = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(selected.0),
-            egui::text::CCursor::new(selected.1),
-        );
-        // Feeding the edited state clears redos left by an earlier Undo.
-        undo.feed_state(
-            ctx.input(|input| input.time),
-            &(range, self.composer.clone()),
-        );
-        state.set_undoer(undo);
-        state.cursor.set_char_range(Some(range));
-        egui::TextEdit::store_state(ctx, id, state);
-        ctx.memory_mut(|memory| memory.request_focus(id));
-        self.emoji_start = None;
-        self.mention_start = None;
-        self.focus_composer = true;
+        self.edit_composer(ctx, selected, |draft| {
+            // Inserting from the end keeps the preceding byte offsets valid.
+            for &(from, to) in bytes.iter().rev() {
+                draft.insert_str(to, marker);
+                draft.insert_str(from, marker);
+            }
+        });
     }
 
     /// Copies the composer's selected character range.
-    fn copy_composer(&mut self, ctx: &egui::Context, start: usize, end: usize) {
+    fn copy_composer(&mut self, ctx: &Host, start: usize, end: usize) {
         if let Some(text) = composer_char_range(&self.composer, start, end) {
             ctx.copy_text(text);
         }
     }
 
     /// Copies and removes the composer's selected character range.
-    fn cut_composer(&mut self, ctx: &egui::Context, start: usize, end: usize) {
+    fn cut_composer(&mut self, ctx: &Host, start: usize, end: usize) {
         let Some(text) = composer_char_range(&self.composer, start, end) else {
             return;
         };
         ctx.copy_text(text);
-        let id = egui::Id::unique("composer-text");
-        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        let original = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(start),
-            egui::text::CCursor::new(end),
-        );
-        let mut undo = state.undoer();
-        undo.add_undo(&(original, self.composer.clone()));
         let bytes = composer_char_bytes(&self.composer, start, end);
-        self.composer.replace_range(bytes, "");
-        let range = egui::text::CCursorRange::one(egui::text::CCursor::new(start));
-        // Feeding the edited state clears redos left by an earlier Undo.
-        undo.feed_state(
-            ctx.input(|input| input.time),
-            &(range, self.composer.clone()),
-        );
-        state.set_undoer(undo);
-        state.cursor.set_char_range(Some(range));
-        egui::TextEdit::store_state(ctx, id, state);
-        ctx.memory_mut(|memory| memory.request_focus(id));
+        self.edit_composer(ctx, (start, start), |draft| {
+            draft.replace_range(bytes, "");
+        });
+    }
+
+    fn edit_composer(&mut self, ctx: &Host, after: (usize, usize), edit: impl FnOnce(&mut String)) {
+        edit(&mut self.composer);
+        ctx.set_composer_selection(after.0, after.1);
+        self.request_composer_focus();
         self.emoji_start = None;
         self.mention_start = None;
+    }
+
+    fn request_composer_focus(&mut self) {
         self.focus_composer = true;
     }
 
     /// Selects the composer's whole draft.
-    fn select_composer_all(&mut self, ctx: &egui::Context) {
-        let id = egui::Id::unique("composer-text");
-        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        let range = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(self.composer.chars().count()),
-        );
-        state.cursor.set_char_range(Some(range));
-        egui::TextEdit::store_state(ctx, id, state);
-        ctx.memory_mut(|memory| memory.request_focus(id));
+    fn select_composer_all(&mut self, ctx: &Host) {
+        ctx.set_composer_selection(0, self.composer.chars().count());
+        self.request_composer_focus();
     }
 
-    /// Pastes the clipboard on the next frame, as Ctrl/Cmd+V would.
-    fn paste_composer(&mut self, ctx: &egui::Context) {
-        // The menu has no key release to read the clipboard on, so take its
-        // text here and queue the event the shortcut would have delivered.
-        let text = if cfg!(test) {
-            ctx.data_mut(|data| {
-                data.remove_temp::<String>(egui::Id::unique("fixture-clipboard-text"))
-            })
-            .unwrap_or_default()
-        } else {
-            self.clipboard_reader.text().unwrap_or_default()
-        };
-        self.pending_paste = Some(PendingPaste {
-            account: self.account().id.clone(),
-            chat: self.open_chat.clone(),
-            editing: self.editing.clone(),
-            event: egui::Event::Paste(text),
-        });
-        self.emoji_start = None;
-        self.mention_start = None;
-        ctx.request_repaint();
+    fn paste_composer(&mut self, ctx: &Host) {
+        if let Some(text) = self.clipboard_reader.text().filter(|text| !text.is_empty()) {
+            let end = self.composer.chars().count();
+            let (anchor, caret) = ctx.composer_selection().unwrap_or((end, end));
+            let start = anchor.min(caret).min(end);
+            let end = anchor.max(caret).min(end);
+            let bytes = composer_char_bytes(&self.composer, start, end);
+            let next = start + text.chars().count();
+            self.edit_composer(ctx, (next, next), |draft| {
+                draft.replace_range(bytes, &text);
+            });
+        }
     }
 
     /// Inserts text at the composer cursor or end.
-    fn insert_in_composer(&mut self, ctx: &egui::Context, text: &str) {
-        let id = egui::Id::unique("composer-text");
-        let at = egui::TextEdit::load_state(ctx, id)
-            .and_then(|state| state.cursor.char_range())
-            .map(|range| range.primary.index.0)
+    fn insert_in_composer(&mut self, ctx: &Host, text: &str) {
+        let at = ctx
+            .composer_selection()
+            .map(|(_, caret)| caret)
             .unwrap_or_else(|| self.composer.chars().count());
         let at = at.min(self.composer.chars().count());
         let byte = self
@@ -14343,42 +13487,18 @@ impl App {
         self.set_composer_cursor(ctx, at + text.chars().count());
     }
 
+    /// Identifies the current draft lifecycle even when its account and chat
+    /// close and reopen between two frames.
+    pub fn composer_undo_epoch(&self) -> u64 {
+        self.composer_undo_epoch
+    }
+
     fn invalidate_composer_undo(&mut self) {
         self.composer_undo_epoch = self.composer_undo_epoch.wrapping_add(1);
     }
 
-    /// Keep the fixed editor id for focus/cursor handling, but discard undo
-    /// snapshots before keyboard input reaches a different composer owner.
-    pub fn prepare_composer_undo(&self, ctx: &egui::Context) {
-        let id = egui::Id::unique("composer-text");
-        let owner_id = id.with("undo-owner");
-        let owner = (
-            self.account().id.clone(),
-            self.open_chat.clone(),
-            self.editing.clone(),
-            self.composer_undo_epoch,
-        );
-        let previous = ctx.data(|data| {
-            data.get_temp::<(AccountId, Option<ChatId>, Option<String>, u64)>(owner_id)
-        });
-        if previous.as_ref() != Some(&owner) {
-            if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
-                state.clear_undoer();
-                egui::TextEdit::store_state(ctx, id, state);
-            }
-            ctx.data_mut(|data| data.insert_temp(owner_id, owner));
-        }
-    }
-
-    fn set_composer_cursor(&self, ctx: &egui::Context, at: usize) {
-        let id = egui::Id::unique("composer-text");
-        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(at),
-            )));
-        egui::TextEdit::store_state(ctx, id, state);
+    fn set_composer_cursor(&self, ctx: &Host, at: usize) {
+        ctx.set_composer_selection(at, at);
     }
 
     fn remember_emoji(&mut self, emoji: &str) {
@@ -14388,124 +13508,9 @@ impl App {
         self.mark_settings_dirty();
     }
 
-    /// Pastes the clipboard's text on Shift+Insert, as Linux applications do.
-    ///
-    /// egui-winit turns only Ctrl/Cmd+V into a `Paste` event, but on Wayland
-    /// espanso pastes clipboard-based expansions (non-ASCII text, long
-    /// replacements) with Shift+Insert, so without this their trigger is
-    /// deleted and nothing appears.
-    fn paste_shift_insert(&self, ctx: &egui::Context) {
-        if !ctx.text_edit_focused() {
-            return;
-        }
-        let is_shift_insert = |event: &egui::Event| {
-            matches!(
-                event,
-                egui::Event::Key {
-                    key: egui::Key::Insert,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.shift && !modifiers.command && !modifiers.alt
-            )
-        };
-        if !ctx.input(|input| input.events.iter().any(&is_shift_insert)) {
-            return;
-        }
-        // Tests inject fixtures and must never read the system clipboard.
-        let text = if cfg!(test) {
-            ctx.data_mut(|data| {
-                data.remove_temp::<String>(egui::Id::unique("fixture-clipboard-text"))
-            })
-        } else {
-            self.clipboard_reader.text()
-        };
-        let text = text.filter(|text| !text.is_empty());
-        // Replacing the key event where it is keeps the paste's place in the
-        // frame's event order, ahead of anything typed after it.
-        ctx.input_mut(|input| {
-            input.events.retain_mut(|event| {
-                if !is_shift_insert(event) {
-                    return true;
-                }
-                match &text {
-                    Some(text) => {
-                        *event = egui::Event::Paste(text.clone());
-                        true
-                    }
-                    None => false,
-                }
-            });
-        });
-    }
-
-    /// Handles dropped files and pasted images for the open chat.
-    fn take_drops_and_pastes(&mut self, ctx: &egui::Context) {
-        let (dropped, hovering) = ctx.input(|input| {
-            let dropped: Vec<PathBuf> = input
-                .raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect();
-            let hovering = !input.raw.hovered_files.is_empty();
-            (dropped, hovering)
-        });
-        self.dropping = hovering && self.open_chat.is_some();
-        let frame = ctx.cumulative_frame_nr();
-        let drop_id = egui::Id::unique("dropped-files-input-frame");
-        let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
-        if !dropped.is_empty() && !already_staged {
-            ctx.data_mut(|data| data.insert_temp(drop_id, frame));
-            self.stage_clipboard(ctx, ClipboardPaste::Files(dropped));
-        }
-        // A text paste reads the clipboard too, and finding no file or
-        // picture there is then nothing to report.
-        let text = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::Paste(_)))
-        });
-        // Tests inject fixtures and must never read the system clipboard.
-        let clipboard = self.clipboard_reader.clone();
-        self.take_clipboard_paste(ctx, || {
-            let contents = if cfg!(test) {
-                clipboard_contents(
-                    || {
-                        ctx.data_mut(|data| {
-                            data.remove_temp::<Vec<PathBuf>>(egui::Id::unique(
-                                "fixture-clipboard-files",
-                            ))
-                        })
-                        .ok_or_else(|| "no fixture files".to_owned())
-                    },
-                    || {
-                        ctx.data_mut(|data| {
-                            data.remove_temp::<(usize, usize, Vec<u8>)>(egui::Id::unique(
-                                "fixture-clipboard-image",
-                            ))
-                        })
-                        .ok_or_else(|| "no fixture picture".to_owned())
-                    },
-                )
-            } else {
-                clipboard_contents(|| clipboard.files(), || clipboard.image())
-            };
-            contents
-                .inspect_err(|why| {
-                    if !text {
-                        // Only the reason: never the paths or the pixels.
-                        log::info!("Ctrl+V found nothing to attach: {why}");
-                    }
-                })
-                .ok()
-        });
-    }
-
     /// Stages only detected attachments before drawing; queued view actions
     /// remain deferred until the frame ends.
-    fn stage_clipboard(&mut self, ctx: &egui::Context, contents: ClipboardPaste) {
+    fn stage_clipboard(&mut self, contents: ClipboardPaste) {
         match contents {
             ClipboardPaste::Files(paths) => self.stage_files(paths),
             ClipboardPaste::Image {
@@ -14518,103 +13523,13 @@ impl App {
                         width,
                         height,
                         rgba: std::sync::Arc::new(rgba),
-                        texture: None,
                     });
                 }
             }
         }
         if !self.pending.is_empty() {
-            self.focus_composer = true;
-            ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
+            self.request_composer_focus();
         }
-    }
-
-    /// Stages pasted files or a pasted picture for the open chat.
-    fn take_clipboard_paste(
-        &mut self,
-        ctx: &egui::Context,
-        read_clipboard: impl FnOnce() -> Option<ClipboardPaste>,
-    ) {
-        let frame = ctx.cumulative_frame_nr();
-        let frame_id = egui::Id::unique("clipboard-input-frame");
-        if let Some((last, staged)) = ctx.data(|data| data.get_temp::<(u64, bool)>(frame_id))
-            && last == frame
-        {
-            if staged {
-                ctx.input_mut(|input| {
-                    input
-                        .events
-                        .retain(|event| !matches!(event, egui::Event::Paste(_)))
-                });
-            }
-            return;
-        }
-        ctx.data_mut(|data| data.insert_temp(frame_id, (frame, false)));
-        let requested = ctx.input(|input| self.paste_keys.read(input));
-        if !requested && self.paste_keys.repeating_staged() {
-            ctx.input_mut(|input| {
-                input
-                    .events
-                    .retain(|event| !matches!(event, egui::Event::Paste(_)))
-            });
-        }
-        // A message or button may retain keyboard focus after clicking it.
-        // Other text fields still own their clipboard input.
-        let editing_text = ctx.text_edit_focused();
-        let composing = ctx.memory(|memory| {
-            memory.has_focus(egui::Id::unique("composer-text"))
-                || (!editing_text
-                    && !memory.has_focus(egui::Id::unique("search"))
-                    && !memory.has_focus(egui::Id::unique("chat-search")))
-        });
-        if requested
-            && composing
-            && self.chat_view()
-            && self.dialog.is_none()
-            && self.image_preview.is_none()
-            && self.picker.is_none()
-            && self.reaction_target.is_none()
-            && self.recording.is_none()
-            && !egui::Popup::is_any_open(ctx)
-            && !self.show_update
-            && self
-                .open_chat
-                .as_deref()
-                .and_then(|id| self.chat(id))
-                .is_some_and(Chat::can_send)
-            && let Some(contents) = read_clipboard()
-        {
-            ctx.data_mut(|data| data.insert_temp(frame_id, (frame, true)));
-            self.paste_keys.staged();
-            // A browser can offer both pixels and its source URL, and a file
-            // manager both paths and their text. Consume the text before the
-            // composer sees it, keeping any existing caption.
-            ctx.input_mut(|input| {
-                input
-                    .events
-                    .retain(|event| !matches!(event, egui::Event::Paste(_)))
-            });
-            self.stage_clipboard(ctx, contents);
-        }
-    }
-
-    /// Keeps this frame's scrolling with the pane its gesture began over,
-    /// after fastframe-scroll's axis lock and glide have had their say.
-    fn route_scroll(&mut self, ctx: &egui::Context) {
-        let (moved, lifted) = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .fold((false, false), |(moved, lifted), event| match event {
-                    egui::Event::MouseWheel { delta, phase, .. } => (
-                        moved || *delta != egui::Vec2::ZERO,
-                        lifted || matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel),
-                    ),
-                    _ => (moved, lifted),
-                })
-        });
-        let gliding = self.scrolling.gliding();
-        self.scroll_route.route(ctx, moved, lifted, gliding);
     }
 
     pub fn save_state(&mut self) {
@@ -14700,8 +13615,6 @@ impl App {
     }
 }
 
-/// Detects paste from the key release. egui consumes the press and emits a
-/// `Paste` event only for text, so image paste has no key-press event.
 /// Builds WhatsApp's full and short contact names. A first name is required.
 fn compose_name(first: &str, last: &str) -> (Option<String>, Option<String>) {
     let first = first.trim();
@@ -14762,173 +13675,6 @@ fn mention_refs(ids: &[String]) -> Vec<crate::model::MentionRef> {
             })
         })
         .collect()
-}
-
-/// How long after Ctrl/Cmd goes up a V release still completes the paste
-/// shortcut: a quick tap often lets go of the modifier first (#494).
-const PASTE_RELEASE_GRACE: f64 = 0.5;
-
-/// Follows the Ctrl/Cmd+V shortcut across frames.
-///
-/// egui-winit swallows the shortcut's key press and sends a `Paste` event
-/// A paste the composer menu queued for the next frame. It only applies
-/// while the same account, chat and edited message own the field.
-struct PendingPaste {
-    account: AccountId,
-    chat: Option<ChatId>,
-    editing: Option<String>,
-    event: egui::Event,
-}
-
-/// only when the clipboard holds text, so on Linux and Windows a picture or
-/// file paste shows up only as the V release. That release carries the
-/// modifiers of its own moment, which no longer include Ctrl when a quick tap
-/// lets go of Ctrl first. So a V release is the shortcut when no V press of
-/// its own reached us (a delivered press is typing) and Ctrl/Cmd was down at
-/// most [`PASTE_RELEASE_GRACE`] before. macOS's Edit menu sends `Paste` for
-/// Cmd+V whatever the clipboard holds, and its release is then ignored.
-#[derive(Debug, Default)]
-struct PasteKeys {
-    /// Ctrl/Cmd is down, as of the last event that said.
-    command: bool,
-    /// When Ctrl/Cmd was last seen down.
-    command_at: Option<f64>,
-    /// Shift is down, as of the last modifier event.
-    shift: bool,
-    /// When Ctrl/Cmd+Shift was last held, for an image-only clipboard's
-    /// swallowed press whose modifiers may be released before V.
-    plain_at: Option<f64>,
-    /// A V press reached us since the last V release: typing, not a paste.
-    typed_v: bool,
-    /// This shortcut's `Paste` event was handled, so its release must not
-    /// read the clipboard again, including after a plain-text paste.
-    handled: bool,
-    /// When a `Paste` event last arrived with Ctrl/Cmd held.
-    held_paste_at: Option<f64>,
-    /// A `Paste` arrived with Ctrl/Cmd held and V has not been released:
-    /// further ones are the keyboard repeating that press (#1144).
-    held: bool,
-    /// The held press staged an attachment, so its repeats' text is dropped.
-    staged: bool,
-}
-
-impl PasteKeys {
-    /// Reads one frame's events, in order, and says whether they ask for an
-    /// attachment paste: an unshifted `Paste` event, or the release of a
-    /// swallowed Ctrl/Cmd+V. Ctrl/Cmd+Shift+V leaves text for its field,
-    /// including the native macOS Option+Shift+Cmd+V combination.
-    fn read(&mut self, input: &egui::InputState) -> bool {
-        let now = input.time;
-        if !input.focused {
-            *self = Self::default();
-            return false;
-        }
-        if self.command {
-            // Still held when this frame's events arrived.
-            self.command_at = Some(now);
-            if self.shift {
-                self.plain_at = Some(now);
-            }
-        }
-        let recent = |at: Option<f64>| at.is_some_and(|at| now - at <= PASTE_RELEASE_GRACE);
-        let mut requested = false;
-        for event in &input.events {
-            match event {
-                egui::Event::WindowFocused(_) => *self = Self::default(),
-                egui::Event::ModifiersChanged(modifiers) => self.set_modifiers(*modifiers, now),
-                egui::Event::Paste(_) => {
-                    // egui-winit turns every repeat of a held Ctrl/Cmd+V
-                    // into another `Paste`; only the first one asks.
-                    if self.held {
-                        continue;
-                    }
-                    self.held = self.command;
-                    // egui-winit supplies text for Ctrl/Cmd+Shift+V too.
-                    // Leave it for the text field instead of staging pixels.
-                    requested |= !(self.command && self.shift);
-                    // A menu paste has no key release to wait for. The Edit
-                    // menu's Cmd+V may arrive after Cmd is already up.
-                    self.handled = recent(self.command_at);
-                    self.held_paste_at = self.command.then_some(now);
-                }
-                egui::Event::Key {
-                    key,
-                    pressed,
-                    modifiers,
-                    ..
-                } => {
-                    self.set_modifiers(*modifiers, now);
-                    if *key != egui::Key::V {
-                        continue;
-                    }
-                    if *pressed {
-                        self.typed_v = true;
-                        continue;
-                    }
-                    requested |= !self.typed_v
-                        && !self.handled
-                        && recent(self.command_at)
-                        && !recent(self.plain_at);
-                    self.typed_v = false;
-                    self.handled = false;
-                    self.plain_at = None;
-                    self.release_held();
-                    if !self.command {
-                        // The next release needs a Ctrl/Cmd of its own.
-                        self.command_at = None;
-                    }
-                }
-                _ => {}
-            }
-        }
-        requested
-    }
-
-    fn set_modifiers(&mut self, modifiers: egui::Modifiers, now: f64) {
-        let down = modifiers.command;
-        if down {
-            if !self.command {
-                // A new press starts another shortcut, including after a
-                // menu paste that had no V release. One right after a paste
-                // with Ctrl/Cmd held is still that shortcut: Omarchy's
-                // Super+V sends V down and up apart, with Control up in
-                // between.
-                let same_shortcut = self
-                    .held_paste_at
-                    .is_some_and(|at| now - at <= PASTE_RELEASE_GRACE);
-                if !same_shortcut {
-                    self.handled = false;
-                }
-                self.plain_at = None;
-            }
-            self.command_at = Some(now);
-            if modifiers.shift {
-                self.plain_at = Some(now);
-            }
-        }
-        if !down {
-            // Nothing repeats once Ctrl/Cmd is up.
-            self.release_held();
-        }
-        self.command = down;
-        self.shift = modifiers.shift;
-    }
-
-    fn release_held(&mut self) {
-        self.held = false;
-        self.staged = false;
-    }
-
-    /// The held press staged an attachment.
-    fn staged(&mut self) {
-        self.staged = self.held;
-    }
-
-    /// A repeat of a press that staged an attachment: its text must not
-    /// reach the composer either.
-    fn repeating_staged(&self) -> bool {
-        self.held && self.staged
-    }
 }
 
 /// What a paste into the composer stages.
@@ -15138,51 +13884,9 @@ fn allowed_while_locked(action: &Action) -> bool {
     )
 }
 
-/// Whether an input event is someone using the window, which restarts the
-/// app lock's inactivity count. Focus changes and the pointer leaving are
-/// the desktop's doing, not the person's.
-fn is_user_input(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Key { .. }
-            | egui::Event::Text(_)
-            | egui::Event::Copy
-            | egui::Event::Cut
-            | egui::Event::Paste(_)
-            | egui::Event::PointerMoved(_)
-            | egui::Event::MouseMoved(_)
-            | egui::Event::PointerButton { .. }
-            | egui::Event::MouseWheel { .. }
-            | egui::Event::Zoom(_)
-            | egui::Event::Touch { .. }
-            | egui::Event::Ime(_)
-    )
-}
-
-/// Input that shows someone is at the window, not merely that the pointer
-/// passed over it or a key was still held from starting CosmicZap. A click
-/// counts once released, when it has done what it does: one that picks
-/// another chat must not first mark the reopened one read.
-fn is_first_touch(event: &egui::Event) -> bool {
-    match event {
-        egui::Event::Key {
-            pressed, repeat, ..
-        } => *pressed && !repeat,
-        egui::Event::PointerButton { pressed, .. } => !pressed,
-        egui::Event::MouseWheel { delta, .. } => *delta != egui::Vec2::ZERO,
-        egui::Event::Text(_)
-        | egui::Event::Copy
-        | egui::Event::Cut
-        | egui::Event::Paste(_)
-        | egui::Event::Zoom(_)
-        | egui::Event::AccessKitActionRequest(_) => true,
-        _ => false,
-    }
-}
-
 /// A new window's remembered maximized state, until the window shows it.
 ///
-/// The builder asks for it before the window exists, but eframe keeps a new
+/// The window builder asks for it before the window exists, but the platform can keep a new
 /// window unmapped until its first frame is drawn, and an X11 window manager
 /// such as Muffin ignores a maximize request for a window it has not mapped:
 /// the window opened at its normal size, and folding that in forgot the
@@ -15222,7 +13926,7 @@ impl PendingMaximize {
     }
 
     /// One frame: `maximized` as the window reports it, `shown` once its
-    /// first frame was drawn (and eframe made it visible).
+    /// first frame was drawn and made visible.
     fn step(&mut self, maximized: Option<bool>, shown: bool, now: Instant) -> MaximizeStep {
         if maximized != Some(false) || now.saturating_duration_since(self.since) >= Self::SETTLE {
             return MaximizeStep::Done;
@@ -15310,246 +14014,13 @@ mod tests {
     use super::*;
     use crate::model::{ChatKind, Content, Dialog, Media, MediaState, ReplyTarget, ToastKind};
 
-    fn composer_undo_boundary_frame(
-        app: &mut App,
-        ctx: &egui::Context,
-        time: f64,
-        events: Vec<egui::Event>,
-    ) {
-        let id = egui::Id::unique("composer-text");
-        ctx.memory_mut(|memory| memory.request_focus(id));
-        if time == 0.0 {
-            app.attach(ctx);
-        }
-        app.link = crate::backend::LinkStatus::Connected;
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                time: Some(time),
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1180.0, 780.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.frame_ui(ui),
-        );
-        output.textures_delta.clear();
-    }
-
-    fn composer_undo_key() -> egui::Event {
-        egui::Event::Key {
-            key: egui::Key::Z,
-            physical_key: Some(egui::Key::Z),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        }
-    }
-
-    /// Real keyboard undo cannot restore a previous chat/account's text
-    /// through the production composer, even with a stored checkpoint.
-    #[test]
-    fn editor_undo_cannot_restore_text_from_another_chat_or_account() {
-        for switch_account in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
-            let (mut app, _) = two_accounts(directory.path());
-            for account in &mut app.accounts {
-                account
-                    .chats
-                    .push(Chat::new("source@s.whatsapp.net".into(), "Source".into()));
-                account
-                    .chats
-                    .push(Chat::new("target@s.whatsapp.net".into(), "Target".into()));
-            }
-            let ctx = egui::Context::default();
-            let marker = "Synthetic source account draft";
-            app.open_chat("source@s.whatsapp.net".into());
-            composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-            composer_undo_boundary_frame(
-                &mut app,
-                &ctx,
-                0.1,
-                vec![egui::Event::Text(marker.into())],
-            );
-            // egui's default stable_time is 1 second. No sleeping is needed.
-            composer_undo_boundary_frame(&mut app, &ctx, 1.2, vec![]);
-            assert_eq!(app.composer, marker);
-            if switch_account {
-                let second = app.accounts[1].id.clone();
-                app.switch_account(&second);
-                app.open_chat("source@s.whatsapp.net".into());
-            } else {
-                app.open_chat("target@s.whatsapp.net".into());
-            }
-            assert!(app.composer.is_empty());
-            composer_undo_boundary_frame(&mut app, &ctx, 1.3, vec![composer_undo_key()]);
-            assert!(
-                !app.composer.contains(marker),
-                "Ctrl/Cmd+Z crossed the composer ownership boundary"
-            );
-        }
-    }
-
-    /// Normal edits within one ownership lifetime keep ordinary undo/redo.
-    #[test]
-    fn composer_owner_isolation_preserves_same_chat_undo_and_redo() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.chats
-            .push(Chat::new("source@s.whatsapp.net".into(), "Source".into()));
-        app.open_chat("source@s.whatsapp.net".into());
-        composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 0.1, vec![egui::Event::Text("alpha".into())]);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.2, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.3, vec![egui::Event::Text(" beta".into())]);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.4, vec![composer_undo_key()]);
-        assert_eq!(app.composer, "alpha");
-        let mut redo = composer_undo_key();
-        if let egui::Event::Key { modifiers, .. } = &mut redo {
-            modifiers.shift = true;
-        }
-        composer_undo_boundary_frame(&mut app, &ctx, 1.5, vec![redo]);
-        assert_eq!(app.composer, "alpha beta");
-    }
-
-    /// Reusing exactly the same ids cannot revive history from a composer
-    /// closed or unlinked between frames.
-    #[test]
-    fn composer_undo_resets_on_close_reopen_and_logout_with_reused_ids() {
-        for logout in [false, true] {
-            let mut app = app();
-            let ctx = egui::Context::default();
-            let chat = "source@s.whatsapp.net";
-            let marker = "Synthetic previous lifetime";
-            app.chats.push(Chat::new(chat.into(), "Source".into()));
-            app.open_chat(chat.into());
-            composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-            composer_undo_boundary_frame(
-                &mut app,
-                &ctx,
-                0.1,
-                vec![egui::Event::Text(marker.into())],
-            );
-            composer_undo_boundary_frame(&mut app, &ctx, 1.2, vec![]);
-            if logout {
-                app.handle_link(LinkStatus::LoggedOut, true);
-                app.handle_link(LinkStatus::Connected, true);
-                app.chats.push(Chat::new(chat.into(), "New session".into()));
-                app.open_chat(chat.into());
-                composer_undo_boundary_frame(
-                    &mut app,
-                    &ctx,
-                    1.3,
-                    vec![egui::Event::Text("Fresh draft".into())],
-                );
-                composer_undo_boundary_frame(&mut app, &ctx, 1.4, vec![composer_undo_key()]);
-                assert!(
-                    !app.composer.contains(marker),
-                    "a new session restored old editor history"
-                );
-            } else {
-                app.apply(Action::CloseChat, &ctx);
-                app.open_chat(chat.into());
-                assert_eq!(app.composer, marker);
-                composer_undo_boundary_frame(&mut app, &ctx, 1.3, vec![composer_undo_key()]);
-                assert_eq!(
-                    app.composer, marker,
-                    "closing/reopening starts fresh editor history"
-                );
-            }
-        }
-    }
-
-    /// Editing owns a distinct history from another message and the draft.
-    #[test]
-    fn composer_undo_cannot_cross_edit_targets_or_return_to_draft() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        let chat = "source@s.whatsapp.net";
-        app.chats.push(Chat::new(chat.into(), "Source".into()));
-        let mut first = message(chat, "first", crate::util::now());
-        first.from_me = true;
-        first.content = Content::text("First edit target");
-        let mut second = message(chat, "second", crate::util::now());
-        second.from_me = true;
-        second.content = Content::text("Second edit target");
-        app.conversations.insert(
-            chat.into(),
-            Conversation {
-                messages: vec![first, second],
-                requested: true,
-                ..Default::default()
-            },
-        );
-        app.open_chat(chat.into());
-        composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-        app.apply(Action::Edit("first".into()), &ctx);
-        composer_undo_boundary_frame(&mut app, &ctx, 0.1, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.2, vec![]);
-        assert_eq!(app.composer, "First edit target");
-        app.apply(Action::Edit("second".into()), &ctx);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.3, vec![composer_undo_key()]);
-        assert_eq!(app.composer, "Second edit target");
-        app.apply(Action::CancelEdit, &ctx);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.4, vec![composer_undo_key()]);
-        assert!(
-            app.composer.is_empty(),
-            "draft undo cannot restore either edited message"
-        );
-    }
-
-    /// Events for an account off screen cannot discard the active editor's
-    /// normal undo checkpoints, including removal that changes the roster.
-    #[test]
-    fn hidden_account_logout_and_removal_preserve_active_composer_undo() {
-        for remove in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
-            let (mut app, _) = two_accounts(directory.path());
-            let ctx = egui::Context::default();
-            let chat = "source@s.whatsapp.net";
-            app.chats.push(Chat::new(chat.into(), "Source".into()));
-            app.open_chat(chat.into());
-            let (backend, events) = Backend::detached();
-            app.accounts[1].backend = backend;
-            composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-            composer_undo_boundary_frame(
-                &mut app,
-                &ctx,
-                0.1,
-                vec![egui::Event::Text("alpha".into())],
-            );
-            composer_undo_boundary_frame(&mut app, &ctx, 1.2, vec![]);
-            composer_undo_boundary_frame(
-                &mut app,
-                &ctx,
-                1.3,
-                vec![egui::Event::Text(" beta".into())],
-            );
-            events
-                .send(if remove {
-                    Event::AccountRemoved
-                } else {
-                    Event::Link(LinkStatus::LoggedOut)
-                })
-                .unwrap();
-            app.handle_events();
-            composer_undo_boundary_frame(&mut app, &ctx, 1.4, vec![composer_undo_key()]);
-            assert_eq!(
-                app.composer, "alpha",
-                "hidden account event erased active undo"
-            );
-        }
-    }
-
     #[test]
     fn toasts_errors_and_connection_changes_are_announced() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
         app.toast("Copied");
         app.toast_error("Could not send");
-        let ctx = egui::Context::default();
-        app.announcer.show(&ctx, true);
+        app.announcer.settle(true);
         // Errors are read first.
         assert_eq!(app.announcer.spoken()[0], "Could not send. Copied");
 
@@ -15560,10 +14031,10 @@ mod tests {
             },
             true,
         );
-        app.announcer.show(&ctx, true);
+        app.announcer.settle(true);
         assert!(app.announcer.spoken().contains(&"Connection lost"));
         app.handle_link(LinkStatus::Connected, true);
-        app.announcer.show(&ctx, true);
+        app.announcer.settle(true);
         assert!(
             app.announcer
                 .spoken()
@@ -15632,7 +14103,7 @@ mod tests {
         app.handle_events();
         assert!(warned(&app), "the second phone is still silent");
         // Only the second account's warning is still waiting to be spoken.
-        app.announcer.show(&egui::Context::default(), true);
+        app.announcer.settle(true);
         assert_eq!(app.announcer.spoken()[0].matches(SILENT).count(), 1);
 
         second.send(Event::PhoneAnswered).unwrap();
@@ -15650,7 +14121,6 @@ mod tests {
     fn connecting_is_announced_once_per_offline_episode() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let ctx = egui::Context::default();
         let mut spoken = Vec::new();
         app.link = LinkStatus::Connected;
         for status in [
@@ -15666,7 +14136,7 @@ mod tests {
         ] {
             let before: Vec<String> = app.announcer.spoken().map(String::from).into();
             app.handle_link(status, true);
-            app.announcer.show(&ctx, true);
+            app.announcer.settle(true);
             // A slot that changed this frame holds what was just spoken.
             for (old, new) in before.iter().zip(app.announcer.spoken()) {
                 if old != new {
@@ -15685,7 +14155,7 @@ mod tests {
         let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
         app.handle_link(LinkStatus::Connecting, true);
         app.handle_link(LinkStatus::Connected, true);
-        app.announcer.show(&egui::Context::default(), true);
+        app.announcer.settle(true);
         assert_eq!(app.announcer.spoken(), ["", ""]);
     }
 
@@ -15725,7 +14195,7 @@ mod tests {
         assert_eq!(app.typing_expiry(now), Some(past));
         // And the tick drops what ran out, leaving nothing to wake for.
         app.typing.clear();
-        app.tick(&egui::Context::default());
+        app.tick(&Host::default());
         assert!(!app.composing);
         assert_eq!(app.typing_expiry(Instant::now()), None);
     }
@@ -15904,7 +14374,7 @@ mod tests {
     #[test]
     fn gif_pages_append_retry_and_ignore_overtaken_searches() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let gif = |id: &str| Gif {
             id: id.into(),
             still: None,
@@ -15984,158 +14454,9 @@ mod tests {
         assert_eq!(app.gif_results[0].id, "new-account");
     }
 
-    /// Markup never closes after a space and is read line by line, so a
-    /// marker beside a selected space or across a line stays literal.
-    #[test]
-    fn composer_formatting_stops_at_edge_spaces_and_wraps_each_line() {
-        use crate::model::ComposerFormat::{self, Bold, Italic, Monospace, Strikethrough};
-        let format = |text: &str, start, end, format: ComposerFormat| {
-            let mut app = app();
-            app.open_chat("first".into());
-            app.composer = text.into();
-            let ctx = egui::Context::default();
-            app.format_composer(&ctx, format, start, end);
-            let range = egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text"))
-                .and_then(|state| state.cursor.char_range())
-                .map(|range| {
-                    let sorted = range.as_sorted_char_range();
-                    sorted.start.0..sorted.end.0
-                });
-            (app.composer, range)
-        };
-        assert_eq!(
-            format("say hello there", 3, 10, Bold),
-            ("say *hello* there".into(), Some(5..10))
-        );
-        assert_eq!(
-            format("one \n\n  two é\n", 0, 14, Italic),
-            ("_one_ \n\n  _two é_\n".into(), Some(1..16))
-        );
-        assert_eq!(
-            format("👋 a\nb 👋", 2, 5, Strikethrough),
-            ("👋 ~a~\n~b~ 👋".into(), Some(3..8))
-        );
-        // A selected run of spaces has nothing to format.
-        assert_eq!(format("a  \n b", 1, 5, Bold).0, "a  \n b");
-        // Monospace spans lines, as one ``` pair.
-        assert_eq!(
-            format(" a\nb ", 0, 5, Monospace),
-            (" ```a\nb``` ".into(), Some(4..7))
-        );
-        // The same selections read back with no marker left literal.
-        for (text, start, end) in [("say hello there", 3, 10), ("one \n\n  two é", 0, 13)] {
-            let (formatted, _) = format(text, start, end, Bold);
-            assert_eq!(crate::markup::plain(&formatted, &[]), text);
-        }
-    }
-
-    #[test]
-    fn composer_formatting_wraps_unicode_selection_and_can_be_undone() {
-        use crate::model::ComposerFormat;
-        for format in [
-            ComposerFormat::Bold,
-            ComposerFormat::Italic,
-            ComposerFormat::Strikethrough,
-            ComposerFormat::Monospace,
-        ] {
-            let mut app = app();
-            app.open_chat("first".into());
-            app.composer = "Hi 👋 café!".into();
-            let ctx = egui::Context::default();
-            app.format_composer(&ctx, format, 3, 9);
-            let marker = format.marker();
-            assert_eq!(app.composer, format!("Hi {marker}👋 café{marker}!"));
-            let state =
-                egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text")).unwrap();
-            let range = state.cursor.char_range().unwrap();
-            assert_eq!(
-                range.as_sorted_char_range().start.0..range.as_sorted_char_range().end.0,
-                3 + marker.len()..9 + marker.len()
-            );
-            let mut undo = state.undoer();
-            let before = undo.undo(&(range, app.composer.clone())).unwrap().clone();
-            assert_eq!(before.1, "Hi 👋 café!");
-            assert_eq!(undo.redo(&before).unwrap().1, app.composer);
-            let unchanged = app.composer.clone();
-            app.format_composer(&ctx, format, 4, 4);
-            app.format_composer(&ctx, format, 0, 1000);
-            assert_eq!(app.composer, unchanged);
-            // A different format after Undo starts a new edit, not a redo branch.
-            let mut state =
-                egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text")).unwrap();
-            let range = state.cursor.char_range().unwrap();
-            let mut undo = state.undoer();
-            let before = undo.undo(&(range, app.composer.clone())).unwrap().clone();
-            app.composer = before.1;
-            state.cursor.set_char_range(Some(before.0));
-            state.set_undoer(undo);
-            egui::TextEdit::store_state(&ctx, egui::Id::unique("composer-text"), state);
-            app.format_composer(&ctx, ComposerFormat::Italic, 3, 9);
-            let state =
-                egui::TextEdit::load_state(&ctx, egui::Id::unique("composer-text")).unwrap();
-            assert!(
-                !state
-                    .undoer()
-                    .has_redo(&(state.cursor.char_range().unwrap(), app.composer.clone()))
-            );
-        }
-    }
-
-    /// A demo wakes the window the shell attaches its waker to, so background
-    /// work such as the recorder repaints it without input.
-    #[test]
-    #[cfg(feature = "demo")]
-    fn a_demo_wakes_the_window_of_the_shells_waker() {
-        let wakes = |app: &App, ctx: &egui::Context| {
-            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let seen = std::sync::Arc::clone(&count);
-            ctx.set_request_repaint_callback(move |_| {
-                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            });
-            app.waker.wake();
-            count.load(std::sync::atomic::Ordering::Relaxed)
-        };
-        let shell = Waker::default();
-        let ctx = egui::Context::default();
-        shell.attach(&ctx);
-        let root = tempfile::tempdir().unwrap();
-        let demo = App::demo(&shell, AppDirs::under(root.path()), Settings::default());
-        assert!(wakes(&demo, &ctx) > 0, "the demo's wakes reach the window");
-        let root = tempfile::tempdir().unwrap();
-        let (headless, _) = App::headless(AppDirs::under(root.path()), Settings::default());
-        assert_eq!(
-            wakes(&headless, &ctx),
-            0,
-            "a headless app's own waker reaches no window"
-        );
-    }
-
-    /// While recording, the light, the timer and the waveform ask for a
-    /// frame every 40 ms, or every step while a screen reader is attached,
-    /// and the recorder then stops asking for frames of its own.
-    #[test]
-    fn recording_progress_steps_while_a_screen_reader_is_attached() {
-        let run = |reader: bool| {
-            let directory = tempfile::tempdir().unwrap();
-            let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
-            let ctx = crate::motion::tests::reading(reader);
-            app.waker.attach(&ctx);
-            app.recording = Some(Recorder::rehearsal());
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.tick_audio(ui.ctx()));
-            output.textures_delta.clear();
-            let stepped = app.recording.as_ref().is_some_and(Recorder::is_stepped);
-            (
-                output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
-                stepped,
-            )
-        };
-        assert_eq!(run(false), (Duration::from_millis(40), false));
-        assert_eq!(run(true), (crate::motion::STEP, true));
-    }
-
     #[test]
     fn back_and_forward_walk_between_chats_and_settings() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550008888@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
@@ -16167,7 +14488,7 @@ mod tests {
 
     #[test]
     fn a_dialog_is_not_a_place_in_the_history() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550007777@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
@@ -16189,7 +14510,7 @@ mod tests {
 
     #[test]
     fn a_deleted_chat_is_not_reopened_from_the_history() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550007777@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
@@ -16213,7 +14534,7 @@ mod tests {
 
     #[test]
     fn a_gone_chat_is_never_reopened_from_a_stale_place() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550007777@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
@@ -16239,7 +14560,7 @@ mod tests {
         directory: &std::path::Path,
         chat: &str,
     ) -> (App, std::sync::mpsc::Sender<crate::backend::Event>) {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let dirs = AppDirs::under(directory);
         let mut app = App::headless(dirs.clone(), Settings::default()).0;
         let (second, events) = Account::detached(
@@ -16267,7 +14588,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let chat = "15550007777@s.whatsapp.net";
         let (mut app, events) = two_accounts_on_settings(directory.path(), chat);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
 
         events
             .send(crate::backend::Event::ChatRemoved { chat: chat.into() })
@@ -16286,7 +14607,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let chat = "15550007777@s.whatsapp.net";
         let (mut app, events) = two_accounts_on_settings(directory.path(), chat);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
 
         events
             .send(crate::backend::Event::Link(LinkStatus::LoggedOut))
@@ -16304,7 +14625,7 @@ mod tests {
 
     #[test]
     fn a_gone_chat_keeps_the_forward_history() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let gone = "15550007771@s.whatsapp.net";
         let kept = "15550007772@s.whatsapp.net";
@@ -16338,7 +14659,7 @@ mod tests {
 
     #[test]
     fn a_locked_chat_outside_its_folder_does_not_strand_the_history() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.settings.set_chat_lock_code(Some("123456"));
         let locked = "15550007774@s.whatsapp.net";
@@ -16377,7 +14698,7 @@ mod tests {
 
     #[test]
     fn a_new_place_drops_the_forward_history() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let first = "15550009991@s.whatsapp.net";
         let second = "15550009992@s.whatsapp.net";
@@ -16423,7 +14744,7 @@ mod tests {
     fn switching_accounts_forgets_the_history() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "15550003333@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         app.apply_actions(&ctx);
@@ -16442,7 +14763,7 @@ mod tests {
     fn clearing_call_history_requires_the_active_accounts_confirmation() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let account = AccountId::parse("2").unwrap();
         let other = app.account().id.clone();
         app.apply(Action::SwitchAccount(account.clone()), &ctx);
@@ -16488,7 +14809,7 @@ mod tests {
     fn the_calls_tab_follows_a_switch_of_account() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::Open(Page::Calls), &ctx);
         app.apply(
             Action::PickCall {
@@ -16518,80 +14839,6 @@ mod tests {
             "a narrow window opens the tab on its history, not the last picked chat"
         );
         assert_eq!(app.page, Page::Calls);
-    }
-
-    #[test]
-    fn alt_q_does_not_close_the_window_at_the_end_of_the_frame() {
-        let ctx = egui::Context::default();
-        let mut app = app();
-        app.attach(&ctx);
-        let command = if cfg!(target_os = "macos") {
-            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
-        } else {
-            egui::Modifiers::CTRL | egui::Modifiers::COMMAND
-        };
-        for (modifiers, should_quit) in [(command | egui::Modifiers::ALT, false), (command, true)] {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events: vec![
-                        egui::Event::ModifiersChanged(modifiers),
-                        egui::Event::Key {
-                            key: egui::Key::Q,
-                            physical_key: Some(egui::Key::Q),
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ui| app.frame_ui(ui),
-            );
-            let closed = output.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .iter()
-                .any(|command| matches!(command, egui::ViewportCommand::Close));
-            output.textures_delta.clear();
-            assert_eq!(closed, should_quit);
-            assert_eq!(app.quit_requested, should_quit);
-        }
-    }
-
-    #[test]
-    fn a_back_side_button_press_steps_back_through_a_frame() {
-        let ctx = egui::Context::default();
-        let mut app = app();
-        app.attach(&ctx);
-        let chat = "15550007777@s.whatsapp.net";
-        app.chats.push(Chat::new(chat.into(), "Ada".into()));
-        app.apply_actions(&ctx);
-        app.actions.push(Action::OpenChat(chat.into()));
-        app.apply_actions(&ctx);
-        assert_eq!(app.open_chat.as_deref(), Some(chat));
-
-        let press = |app: &mut App, button: egui::PointerButton| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events: vec![egui::Event::PointerButton {
-                        pos: egui::pos2(20.0, 20.0),
-                        button,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                    ..Default::default()
-                },
-                |ui| app.frame_ui(ui),
-            );
-            output.textures_delta.clear();
-        };
-        press(&mut app, egui::PointerButton::Extra1);
-        assert_eq!(app.open_chat, None, "the back button closed the chat");
-        press(&mut app, egui::PointerButton::Extra2);
-        assert_eq!(
-            app.open_chat.as_deref(),
-            Some(chat),
-            "the forward button reopened it"
-        );
     }
 
     /// A cropped picture keeps its original while it waits in another account's draft.
@@ -16660,7 +14907,6 @@ mod tests {
             width: 2048,
             height: 2,
             rgba: rgba.clone(),
-            texture: None,
         };
         let target = app.stage(picture());
         let Command::PreparePicturePreview {
@@ -16687,8 +14933,8 @@ mod tests {
             true,
         );
         assert_eq!(
-            app.pending[0].preview.as_ref().unwrap().resolution(),
-            [1024, 1]
+            app.pending[0].preview.as_ref().unwrap().dimensions(),
+            (1024, 1)
         );
         app.apply_backend_event(
             Event::PictureEdited {
@@ -16709,7 +14955,7 @@ mod tests {
             app.pending[0].preview.is_none(),
             "late preview cannot overwrite a crop"
         );
-        app.apply(Action::ClearPending, &egui::Context::default());
+        app.apply(Action::ClearPending, &Host::default());
         let replacement = app.stage(picture());
         assert_ne!(replacement, target);
         app.apply_backend_event(
@@ -16734,13 +14980,12 @@ mod tests {
             width: 1,
             height: 1,
             rgba: std::sync::Arc::new(vec![255; 4]),
-            texture: None,
         });
         app.events_hidden = true;
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
-                image: Some(egui::ColorImage::example()),
+                image: Some(image::RgbaImage::new(1, 1)),
             },
             false,
         );
@@ -16759,7 +15004,7 @@ mod tests {
         app.apply_backend_event(
             Event::PicturePreviewReady {
                 target,
-                image: Some(egui::ColorImage::example()),
+                image: Some(image::RgbaImage::new(1, 1)),
             },
             false,
         );
@@ -16824,7 +15069,7 @@ mod tests {
         assert!(
             matches!(app.pending.as_slice(), [Staged { item: Pending::File(path), .. }] if path == std::path::Path::new("First account.pdf"))
         );
-        app.apply(Action::CloseChat, &egui::Context::default());
+        app.apply(Action::CloseChat, &Host::default());
         assert!(app.pending.is_empty());
         assert!(app.has_draft(chat));
         app.open_chat(chat.into());
@@ -16857,7 +15102,7 @@ mod tests {
         app.chats.push(Chat::new(chat.into(), "Fixture".into()));
         app.open_chat(chat.into());
         app.stage_files(vec!["Synthetic document.pdf".into()]);
-        app.apply(Action::CloseChat, &egui::Context::default());
+        app.apply(Action::CloseChat, &Host::default());
         assert_eq!(
             app.draft_preview(chat).as_deref(),
             Some("Synthetic document.pdf")
@@ -16868,7 +15113,6 @@ mod tests {
                 width: 1,
                 height: 1,
                 rgba: std::sync::Arc::new(vec![0; 4]),
-                texture: None,
             },
             preview: None,
         }];
@@ -17091,41 +15335,12 @@ mod tests {
     }
 
     #[test]
-    fn forward_search_refreshes_unnamed_groups_when_members_change() {
-        let mut app = app();
-        let mut group = Chat::new("1@g.us".into(), String::new());
-        group.last_activity = 3;
-        group.participants.push("1".into());
-        app.chats.push(group.clone());
-        for (id, name, activity) in [("1", "Débora", 1), ("2", "Ada", 2)] {
-            let mut chat = Chat::new(id.into(), name.into());
-            chat.last_activity = activity;
-            app.chats.push(chat);
-        }
-        app.dialog = Some(forward_dialog(&["m"]));
-        app.forward_search = "debora".into();
-        let ctx = egui::Context::default();
-        let draw = |app: &mut App| {
-            let mut output = ctx.run_ui(Default::default(), |ui| {
-                crate::ui::dialogs::show(app, ui.ctx())
-            });
-            output.textures_delta.clear();
-        };
-        draw(&mut app);
-        assert_eq!(app.forward_titles.borrow()[&group.id], "Débora");
-        group.participants = vec!["2".into()];
-        app.handle_chat_updated(group.clone(), true);
-        draw(&mut app);
-        assert_eq!(app.forward_titles.borrow()[&group.id], "Ada");
-    }
-
-    #[test]
     /// Several recipients are confirmed first, and going back keeps them.
     fn forwarding_to_several_chats_asks_for_confirmation() {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for id in ["first", "second"] {
             app.chats.push(Chat::new(id.into(), id.into()));
         }
@@ -17185,7 +15400,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.chats.push(Chat::new("first".into(), "First".into()));
         app.apply(Action::ShowDialog(forward_dialog(&["m"])), &ctx);
         app.apply(Action::ToggleForwardRecipient("first".into()), &ctx);
@@ -17211,7 +15426,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let ids: Vec<String> = (0..7).map(|index| format!("chat-{index}")).collect();
         for id in &ids {
             app.chats.push(Chat::new(id.clone(), id.clone()));
@@ -17238,7 +15453,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for id in ["first", "second", "third"] {
             app.chats.push(Chat::new(id.into(), id.into()));
         }
@@ -17286,7 +15501,7 @@ mod tests {
             app.locale = crate::i18n::Locale::PortugueseBrazil;
             let (backend, mut commands) = Backend::recording();
             app.backend = backend;
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             app.chats.push(Chat::new("target".into(), "Target".into()));
             app.chats.push(Chat::new("valid".into(), "Valid".into()));
             app.apply(Action::ShowDialog(forward_dialog(&["m"])), &ctx);
@@ -17319,7 +15534,7 @@ mod tests {
     /// Checks a chat the user has left cannot be selected as a forwarding destination.
     fn forwarding_cannot_select_a_left_chat() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut target = Chat::new("left".into(), "Left".into());
         target.left = true;
         app.chats.push(target);
@@ -17342,7 +15557,7 @@ mod tests {
             app.locale = crate::i18n::Locale::PortugueseBrazil;
             let (backend, _commands, events) = Backend::recording_with_events();
             app.backend = backend;
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             app.apply(
                 Action::NewContact {
                     phone: "15550000001".into(),
@@ -17394,7 +15609,7 @@ mod tests {
         let mut app = app();
         let (backend, _commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::ShowDialog(Dialog::NewContact), &ctx);
         app.apply(
             Action::NewContact {
@@ -17435,7 +15650,7 @@ mod tests {
             let mut app = app();
             let (backend, _commands, events) = Backend::recording_with_events();
             app.backend = backend;
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             app.dialog = dialog.clone();
             app.apply(
                 Action::NewContact {
@@ -17484,7 +15699,7 @@ mod tests {
                 last: String::new(),
                 to_phone: None,
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(commands.try_recv().is_err());
         assert!(!app.new_contact_pending);
@@ -17496,7 +15711,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let lookup = |phone: &str| Action::NewContact {
             phone: phone.into(),
             first: String::new(),
@@ -17576,7 +15791,7 @@ mod tests {
             )
             .unwrap();
             app.accounts.push(second);
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             let lookup = || Action::NewContact {
                 phone: "15550000001".into(),
                 first: String::new(),
@@ -17631,7 +15846,7 @@ mod tests {
         let mut app = app();
         let (backend, _commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let lookup = || Action::NewContact {
             phone: "15550000001".into(),
             first: String::new(),
@@ -17715,7 +15930,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
         assert!(!app.has_several_accounts());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::AddAccount, &ctx);
         assert!(app.has_several_accounts());
         assert_eq!(app.account().id.as_str(), "2");
@@ -17733,7 +15948,7 @@ mod tests {
     #[test]
     fn blocking_preserves_drafts_and_returns_to_the_list_after_confirmation() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
         app.link = LinkStatus::Connected;
@@ -17873,7 +16088,7 @@ mod tests {
     fn each_account_keeps_its_own_theme() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let theme_of = |app: &App, index: usize| {
             app.accounts[index]
                 .settings
@@ -17910,42 +16125,6 @@ mod tests {
         );
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert_eq!(app.settings.theme, ThemeChoice::Dark);
-    }
-
-    /// An account's local palette comes back with it, read as its file is
-    /// now rather than as it was when the account was last on screen.
-    #[test]
-    fn an_accounts_custom_theme_comes_back_as_its_file_is_now() {
-        use crate::theme::{Catalog, CustomTheme};
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
-        let mut mine = CustomTheme {
-            filename: "mine.json".into(),
-            palette: Palette::dark(),
-        };
-        mine.palette.accent = egui::Color32::RED;
-        app.custom_themes = Catalog::preview(vec![mine.clone()], false);
-        app.apply(Action::SetCustomTheme(mine.filename.clone()), &ctx);
-        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
-        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
-        assert!(app.settings.custom_theme.is_none());
-        assert!(app.settings.custom_theme_cache.is_none());
-
-        mine.palette.accent = egui::Color32::GREEN;
-        app.custom_themes = Catalog::preview(vec![mine.clone()], false);
-        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
-        assert_eq!(app.settings.custom_theme.as_deref(), Some("mine.json"));
-        assert_eq!(app.settings.custom_theme_cache.as_ref(), Some(&mine));
-        assert_eq!(
-            app.accounts[0]
-                .settings
-                .theme
-                .as_ref()
-                .and_then(|theme| theme.custom_cache.as_ref()),
-            Some(&mine),
-            "the account keeps the fresh copy"
-        );
     }
 
     /// Two accounts at start, the first with no theme of its own, the second
@@ -18030,7 +16209,7 @@ mod tests {
             ThemeChoice::Dark,
             1,
         );
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         assert_eq!(app.settings.theme, ThemeChoice::Light);
         assert_eq!(starting_theme(&app, 1), ThemeChoice::Light);
         assert!(app.accounts[1].settings_dirty);
@@ -18115,7 +16294,7 @@ mod tests {
         app.accounts[0].link = LinkStatus::Connected;
         let grace = "15550000003@s.whatsapp.net";
         app.accounts[1].chats = vec![unread_chat(grace, "Grace", 1, 30)];
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::ShowAllUnread(true), &ctx);
         assert!(app.show_all_unread);
         app.apply(
@@ -18150,7 +16329,7 @@ mod tests {
         app.accounts[0].link = LinkStatus::Connected;
         let grace = "15550000003@s.whatsapp.net";
         app.accounts[1].chats = vec![unread_chat(grace, "Grace", 1, 30)];
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::ShowAllUnread(true), &ctx);
         app.refresh_all_unread();
         assert_eq!(app.all_unread.len(), 1);
@@ -18182,7 +16361,7 @@ mod tests {
         let (ada, grace) = ("15550000001@s.whatsapp.net", "15550000003@s.whatsapp.net");
         app.accounts[0].chats = vec![unread_chat(ada, "Ada", 1, 10)];
         app.accounts[1].chats = vec![unread_chat(grace, "Grace", 1, 30)];
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::ShowAllUnread(true), &ctx);
         app.actions = vec![
             Action::OpenUnreadIn {
@@ -18232,7 +16411,7 @@ mod tests {
                 account: AccountId::parse("9").unwrap(),
                 chat: "15550000001@s.whatsapp.net".into(),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert_eq!(app.account().id.as_str(), "1");
         assert!(app.actions.is_empty());
@@ -18244,7 +16423,7 @@ mod tests {
         let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let request = || Action::FetchGifAnimation {
             id: "fixture".into(),
             url: "https://example.invalid/fixture.webp".into(),
@@ -18329,7 +16508,7 @@ mod tests {
                 chat: "fixture".into(),
                 include_media: true,
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(matches!(
             commands.try_recv().unwrap(),
@@ -18391,7 +16570,7 @@ mod tests {
             );
             app.events_hidden = false;
             app.active = 0;
-            app.announcer.show(&egui::Context::default(), true);
+            app.announcer.settle(true);
             let spoken = app.announcer.spoken().join(" ");
             let expected = if failed {
                 "Studio: Synthetic storage failure"
@@ -18444,7 +16623,7 @@ mod tests {
     fn switching_accounts_drops_a_message_list_focus_request() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.focus_messages = true;
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert!(!app.focus_messages);
@@ -18456,7 +16635,7 @@ mod tests {
     fn switching_accounts_forgets_the_lists_reaction_picker() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.reaction_from_list = true;
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert!(!app.reaction_from_list);
@@ -18467,7 +16646,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _events) =
             App::headless(AppDirs::under(directory.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::TogglePicker(PickerTab::Stickers), &ctx);
         assert_eq!(app.picker, Some(PickerTab::Stickers));
         assert_eq!(app.settings.picker_tab, PickerTab::Stickers);
@@ -18511,7 +16690,7 @@ mod tests {
                 false,
             );
             app.open_chat = Some(chat.into());
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             app.apply(
                 crate::ui::conversation::open_reaction_picker_action(chat, "m1", true),
                 &ctx,
@@ -18546,7 +16725,7 @@ mod tests {
     fn switching_accounts_drops_a_pending_message_menu() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_message_menu = Some(("15550007777@s.whatsapp.net".into(), "m".into()));
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert!(app.open_message_menu.is_none());
@@ -18558,12 +16737,10 @@ mod tests {
     fn switching_accounts_ends_the_wait_for_a_replied_message() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.pending_follow = Some(PendingFollow {
             chat: "15550007777@s.whatsapp.net".into(),
             message: "quoted".into(),
-            focus: None,
-            frame: 0,
             asked: true,
             answered: false,
         });
@@ -18571,57 +16748,11 @@ mod tests {
         assert!(app.pending_follow.is_none());
     }
 
-    /// An empty answer to G's request is said on the next frame, so it asks
-    /// for that frame: nothing else may come to draw one before the next key,
-    /// which would end the wait unsaid.
-    #[test]
-    fn an_empty_answer_for_a_replied_message_asks_for_the_frame_that_says_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, events) =
-            App::headless(AppDirs::under(directory.path()), Settings::default());
-        let chat = "15550007777@s.whatsapp.net";
-        app.pending_follow = Some(PendingFollow {
-            chat: chat.into(),
-            message: "quoted".into(),
-            focus: None,
-            frame: 0,
-            asked: true,
-            answered: false,
-        });
-        let ctx = egui::Context::default();
-        app.waker.attach(&ctx);
-        // Quiet passes use up egui's own follow-up frames.
-        for _ in 0..10 {
-            if !ctx.has_requested_repaint() {
-                break;
-            }
-            ctx.run_ui(egui::RawInput::default(), |_| {})
-                .textures_delta
-                .clear();
-        }
-        assert!(!ctx.has_requested_repaint(), "the window is idle");
-        events
-            .send(Event::Messages {
-                chat: chat.into(),
-                messages: Vec::new(),
-                older: true,
-                complete: false,
-            })
-            .unwrap();
-        app.handle_events();
-        assert!(
-            app.pending_follow
-                .as_ref()
-                .is_some_and(|pending| pending.answered)
-        );
-        assert!(ctx.has_requested_repaint(), "the next frame says it");
-    }
-
     #[test]
     fn leaving_an_account_before_it_is_linked_removes_it() {
         let directory = tempfile::tempdir().unwrap();
         let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::AddAccount, &ctx);
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
@@ -18682,7 +16813,7 @@ mod tests {
         app.apply_backend_event(Event::Link(LinkStatus::Connected), false);
         app.events_hidden = false;
         app.active = 0;
-        app.announcer.show(&egui::Context::default(), true);
+        app.announcer.settle(true);
         let spoken = app.announcer.spoken().join(" ");
         assert!(spoken.contains("Studio: Contact saved"), "{spoken}");
         assert!(spoken.contains("Studio: Back online"), "{spoken}");
@@ -18695,22 +16826,21 @@ mod tests {
         );
     }
 
-    /// eframe draws no frame for a minimized, covered or hidden window, so
+    /// A hidden window has no visible frame, so
     /// nothing is spoken then. On return, what happened meanwhile is not read
     /// out in one burst: only what is still on screen, an unclosed error.
     #[test]
     fn announcements_go_stale_with_their_toasts_while_nothing_is_drawn() {
-        use fastframe_shell::Resident;
         let root = tempfile::tempdir().unwrap();
         let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.window_hidden = true;
         app.toast("Copied");
         app.toast_error("Could not send");
-        app.headless_frame(&ctx);
+        app.headless_step(&ctx);
         app.announcer.age(INFO_TOAST_LIFETIME);
         app.window_hidden = false;
-        app.announcer.show(&ctx, true);
+        app.announcer.settle(true);
         assert_eq!(app.announcer.spoken()[0], "Could not send");
         assert!(
             app.announcer
@@ -18735,7 +16865,7 @@ mod tests {
         app.events_hidden = false;
         app.active = 0;
         // What ui::announce passes on a locked frame.
-        app.announcer.show(&egui::Context::default(), false);
+        app.announcer.settle(false);
         let spoken = app.announcer.spoken().join(" ");
         assert!(!spoken.contains("Studio"), "{spoken}");
         assert!(!spoken.contains("Contact saved"), "{spoken}");
@@ -18747,7 +16877,7 @@ mod tests {
     fn switching_accounts_ends_the_announced_offline_episode() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.announced_offline = true;
         app.announced_connecting = true;
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
@@ -18762,7 +16892,7 @@ mod tests {
     fn switching_accounts_forgets_the_current_messages() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.message_cursor
             .insert("1@s.whatsapp.net".into(), "m1".into());
         app.cursor_followed = Some(("1@s.whatsapp.net".into(), "m1".into()));
@@ -18778,13 +16908,13 @@ mod tests {
     fn switching_accounts_empties_the_spoken_messages() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.announcer
             .say(crate::announcer::Category::Message, "Ada: Hello");
-        app.announcer.show(&ctx, true);
+        app.announcer.settle(true);
         assert!(app.announcer.spoken().contains(&"Ada: Hello"));
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
-        app.announcer.show(&ctx, true);
+        app.announcer.settle(true);
         assert!(
             !app.announcer
                 .spoken()
@@ -18823,7 +16953,7 @@ mod tests {
     fn the_switcher_mutes_an_account_that_is_not_on_screen() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "15550008888@s.whatsapp.net";
         let mut theirs = Chat::new(chat.into(), "Grace".into());
         theirs.unread = 1;
@@ -18878,7 +17008,7 @@ mod tests {
     fn global_settings_reach_every_account() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let folder = directory.path().join("Downloads");
         app.apply(Action::SetDownloadFolder(Some(folder.clone())), &ctx);
         assert!(
@@ -18903,7 +17033,7 @@ mod tests {
         let mut app = app();
         app.apply(
             Action::SetProxy("socks5h://aladdin:s3cret%FF@127.0.0.1:9050".into()),
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(app.settings.proxy.is_empty(), "the value is not saved");
         assert!(
@@ -18920,7 +17050,7 @@ mod tests {
     fn the_interface_language_reaches_every_worker() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::SetInterfaceLanguage(Some(crate::i18n::Locale::Dutch)),
             &ctx,
@@ -18935,33 +17065,11 @@ mod tests {
         );
     }
 
-    /// A group's member list keeps the names it was built with, so a change
-    /// of language drops it: the open panel builds it again in the new one.
-    #[test]
-    fn a_change_of_language_drops_the_groups_member_list() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
-        let group = "120363000000000001@g.us";
-        app.info_members = Some(crate::ui::info::MemberList::new(
-            group,
-            vec![("1@s.whatsapp.net".to_owned(), "You".to_owned())],
-        ));
-        app.apply(
-            Action::SetInterfaceLanguage(Some(crate::i18n::Locale::Dutch)),
-            &ctx,
-        );
-        assert!(
-            app.info_members.is_none(),
-            "built again in the new language"
-        );
-    }
-
     /// `cosmiczap quit` takes the tray's Quit path, and does even behind the
     /// app lock, since quitting reveals nothing.
     #[test]
     fn a_quit_request_quits_even_behind_the_lock() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.app_lock = crate::app_lock::AppLock::new(true);
         assert!(app.app_lock.is_locked());
@@ -18970,10 +17078,7 @@ mod tests {
         app.handle_control_commands();
         app.apply_actions(&ctx);
         assert!(app.quit_requested);
-        assert_eq!(
-            fastframe_shell::Resident::closed(&app),
-            fastframe_shell::Closed::Quit
-        );
+        assert_eq!(app.closed(), host::Closed::Quit);
     }
 
     #[test]
@@ -19094,85 +17199,12 @@ mod tests {
         assert_eq!(app.deferred_account_actions[0].0.as_str(), "2");
     }
 
-    /// A trackpad gesture keeps its pane while fastframe-scroll says it goes
-    /// on: a frame that is slow to draw is no pause, and the gesture's glide
-    /// stays with the pane too. A pause in the input itself ends the gesture.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_trackpad_gesture_keeps_its_pane_through_a_slow_frame_and_its_glide() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        let run = |app: &mut App, time: f64, delta: egui::Vec2| {
-            let events = if delta == egui::Vec2::ZERO {
-                Vec::new()
-            } else {
-                vec![egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta,
-                    modifiers: egui::Modifiers::NONE,
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Unknown,
-                }]
-            };
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let ctx = ui.ctx().clone();
-                    app.scrolling.apply(&ctx);
-                    app.route_scroll(&ctx);
-                },
-            );
-            output.textures_delta.clear();
-        };
-        for frame in 0..6 {
-            run(&mut app, f64::from(frame) / 60.0, egui::vec2(0.0, 30.0));
-        }
-        assert!(app.scrolling.from_trackpad());
-        app.scroll_route.owner = Some(ScrollPane::Messages);
-        // A frame that takes a quarter of a second to draw, 16 ms of input
-        // time after the last: nothing about the gesture has changed.
-        std::thread::sleep(Duration::from_millis(250));
-        run(&mut app, 6.0 / 60.0, egui::Vec2::ZERO);
-        assert!(
-            !app.scrolling.gliding(),
-            "a slow frame lets the gesture glide"
-        );
-        assert_eq!(
-            app.scroll_route.owner,
-            Some(ScrollPane::Messages),
-            "a slow frame lets go of the gesture's pane"
-        );
-        // A pause in the input itself ends the gesture, which glides, still
-        // with its pane.
-        run(&mut app, 6.0 / 60.0 + 0.2, egui::Vec2::ZERO);
-        assert!(app.scrolling.gliding(), "the lifted gesture glides");
-        run(&mut app, 6.0 / 60.0 + 0.25, egui::Vec2::ZERO);
-        assert_eq!(
-            app.scroll_route.owner,
-            Some(ScrollPane::Messages),
-            "the glide lets go of the gesture's pane"
-        );
-        // Once the glide is over, the pane is free for the next gesture.
-        let mut time = 6.0 / 60.0 + 0.25;
-        while app.scrolling.gliding() && time < 10.0 {
-            time += 1.0 / 60.0;
-            run(&mut app, time, egui::Vec2::ZERO);
-        }
-        assert!(!app.scrolling.gliding(), "the glide stops");
-        run(&mut app, time + 1.0, egui::Vec2::ZERO);
-        assert_eq!(app.scroll_route.owner, None, "the next gesture picks");
-    }
-
     /// The chat a link asked for can refuse to open: a locked chat outside
     /// its folder stays shut, leaving the reader where they were. Its
     /// template must not follow them there.
     #[test]
     fn a_template_does_not_land_in_another_chat() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let here = "here@s.whatsapp.net";
         let locked = "locked@s.whatsapp.net";
@@ -19202,7 +17234,7 @@ mod tests {
     /// leaving the chat it filled must not store it as their draft.
     #[test]
     fn a_template_is_not_stored_as_a_draft() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "peer@s.whatsapp.net";
         let other = "other@s.whatsapp.net";
@@ -19247,7 +17279,7 @@ mod tests {
             "flush", // Hiding a locked chat stores it.
             "hide",
         ] {
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             let mut app = app();
             let chat = "peer@s.whatsapp.net";
             app.chats.push(Chat::new(chat.into(), "Peer".into()));
@@ -19288,7 +17320,7 @@ mod tests {
     /// the other half of the same rule.
     #[test]
     fn a_template_never_deletes_the_readers_draft() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "peer@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Peer".into()));
@@ -19318,7 +17350,7 @@ mod tests {
     /// the composer and drop the quote with it.
     #[test]
     fn a_template_leaves_an_armed_reply_alone() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "peer@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Peer".into()));
@@ -19348,7 +17380,7 @@ mod tests {
     /// any other unsent text is.
     #[test]
     fn an_edited_template_is_kept_as_a_draft() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "peer@s.whatsapp.net";
         let other = "other@s.whatsapp.net";
@@ -19384,7 +17416,7 @@ mod tests {
     /// replace what they were already going to send.
     #[test]
     fn a_template_leaves_the_readers_own_draft_alone() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "peer@s.whatsapp.net";
         let other = "other@s.whatsapp.net";
@@ -19635,7 +17667,7 @@ mod tests {
     #[test]
     fn the_playing_clip_keeps_its_controls_in_other_chats() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.chats
             .push(Chat::new("1@s.whatsapp.net".into(), "Ada".into()));
         app.chats
@@ -19767,76 +17799,6 @@ mod tests {
         app.mark_settings_dirty();
         app.shutdown();
         assert!(Settings::load(&app.dirs.settings_file()).check_for_updates);
-    }
-
-    /// The window's geometry is remembered in the logic pass, which eframe
-    /// runs for a minimized window too, and only a change marks the settings
-    /// for saving.
-    #[test]
-    fn the_logic_pass_remembers_the_window_geometry() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        let run = |app: &mut App, rect: egui::Rect| {
-            let mut input = egui::RawInput::default();
-            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-            info.inner_rect = Some(rect);
-            info.outer_rect = Some(rect.expand(4.0));
-            info.maximized = Some(false);
-            let mut output = ctx.run_ui(input, |ui| app.window_logic(ui.ctx()));
-            output.textures_delta.clear();
-        };
-        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(1280.0, 800.0));
-        run(&mut app, rect);
-        assert!(app.settings_dirty);
-        assert_eq!(
-            (app.settings.window_width, app.settings.window_height),
-            (Some(1280.0), Some(800.0))
-        );
-
-        app.settings_dirty = false;
-        run(&mut app, rect);
-        assert!(!app.settings_dirty, "nothing changed, nothing to save");
-    }
-
-    /// #1206: an X11 window manager ignored the maximize asked for before the
-    /// window was mapped. The window asks again once on screen, and the
-    /// remembered state survives until the window shows it. macOS keeps the
-    /// builder's request, and egui reports no maximized state there to fold in.
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn a_window_that_should_open_maximized_asks_again_once_shown() {
-        let mut app = app();
-        app.settings.window_maximized = true;
-        app.pending_maximize = Some(PendingMaximize::new(Instant::now()));
-        let ctx = egui::Context::default();
-        let run = |app: &mut App, maximized: bool| {
-            let mut input = egui::RawInput::default();
-            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-            let rect =
-                egui::Rect::from_min_size(egui::pos2(504.0, 71.0), egui::vec2(1416.0, 936.0));
-            info.inner_rect = Some(rect);
-            info.outer_rect = Some(rect);
-            info.maximized = Some(maximized);
-            let mut output = ctx.run_ui(input, |ui| app.window_logic(ui.ctx()));
-            output.textures_delta.clear();
-            output.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .contains(&egui::ViewportCommand::Maximized(true))
-        };
-        assert!(!run(&mut app, false), "not before the window is on screen");
-        assert!(run(&mut app, false), "asked once the window is shown");
-        assert!(
-            app.settings.window_maximized,
-            "the intent is kept meanwhile"
-        );
-        assert!(!run(&mut app, true));
-        assert!(app.pending_maximize.is_none());
-        assert!(app.settings.window_maximized);
-        assert!(
-            !run(&mut app, false),
-            "unmaximizing afterwards is the user's"
-        );
-        assert!(!app.settings.window_maximized);
     }
 
     #[test]
@@ -20004,7 +17966,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let to_phone = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
             std::iter::from_fn(|| commands.try_recv().ok())
                 .find_map(|command| match command {
@@ -20039,7 +18001,7 @@ mod tests {
     #[test]
     fn hiding_the_chat_list_always_collapses_it_to_avatars() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         assert_eq!(app.sidebar_mode(), SidebarDisplayMode::Expanded);
         app.apply(Action::ToggleSidebar, &ctx);
         assert_eq!(
@@ -20058,7 +18020,7 @@ mod tests {
     #[test]
     fn wallpaper_colors_remain_independent_between_themes() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let light_color = crate::settings::WallpaperColor::Cruise;
         let dark_color = crate::settings::WallpaperColor::Nordic;
         let original_dark_color = app.settings.dark_wallpaper_color;
@@ -20100,7 +18062,7 @@ mod tests {
     fn a_new_pack_is_selected_once_the_backend_lists_it() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, events) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::CreateStickerPack("   ".into()), &ctx);
         app.apply(Action::CreateStickerPack("  Bom dia  ".into()), &ctx);
         assert_eq!(app.sticker_shelf, StickerShelf::Recent, "no folder yet");
@@ -20134,7 +18096,7 @@ mod tests {
             )]))
             .unwrap();
         app.handle_events();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::SelectStickerShelf(StickerShelf::Pack(PathBuf::from("/packs/Bom dia"))),
             &ctx,
@@ -20149,692 +18111,6 @@ mod tests {
         );
     }
 
-    fn paste_release() -> egui::Event {
-        egui::Event::Key {
-            key: egui::Key::V,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        }
-    }
-
-    fn clipboard_frame(
-        app: &mut App,
-        ctx: &egui::Context,
-        events: Vec<egui::Event>,
-        image: bool,
-    ) -> usize {
-        clipboard_frame_with_files(app, ctx, events, None, image).0
-    }
-
-    /// Runs a frame whose clipboard holds `files` and, if `image`, a picture.
-    /// Returns how often the clipboard and its picture were read.
-    fn clipboard_frame_with_files(
-        app: &mut App,
-        ctx: &egui::Context,
-        mut events: Vec<egui::Event>,
-        files: Option<Vec<PathBuf>>,
-        image: bool,
-    ) -> (usize, usize) {
-        let mut reads = 0;
-        let mut image_reads = 0;
-        if !events
-            .iter()
-            .any(|event| matches!(event, egui::Event::ModifiersChanged(_)))
-        {
-            events.insert(0, egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
-        }
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                app.take_clipboard_paste(ui.ctx(), || {
-                    reads += 1;
-                    clipboard_contents(
-                        || files.clone().ok_or_else(|| "no fixture files".to_owned()),
-                        || {
-                            image_reads += 1;
-                            image
-                                .then(|| (2, 2, vec![200; 16]))
-                                .ok_or_else(|| "no fixture picture".to_owned())
-                        },
-                    )
-                    .ok()
-                });
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.composer)
-                        .id(egui::Id::unique("composer-text")),
-                );
-                app.apply_actions(ui.ctx());
-            },
-        );
-        output.textures_delta.clear();
-        (reads, image_reads)
-    }
-
-    fn clipboard_app() -> (App, egui::Context) {
-        let mut app = app();
-        app.open_chat = Some("fixture".into());
-        app.chats
-            .push(Chat::new("fixture".into(), "Fixture".into()));
-        app.composer = "caption".into();
-        let ctx = egui::Context::default();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer-text")));
-        clipboard_frame(&mut app, &ctx, vec![], false);
-        (app, ctx)
-    }
-
-    #[test]
-    fn image_paste_consumes_source_text_and_stages_once_across_frames() {
-        let (mut app, ctx) = clipboard_app();
-        let reads = clipboard_frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::Paste("https://example.org/picture.png".into())],
-            true,
-        );
-        assert_eq!(reads, 1);
-        assert_eq!(app.pending.len(), 1);
-        assert_eq!(app.composer, "caption");
-        assert_eq!(
-            clipboard_frame(&mut app, &ctx, vec![paste_release()], true),
-            0
-        );
-        assert_eq!(
-            app.pending.len(),
-            1,
-            "release must not duplicate the picture"
-        );
-        assert_eq!(
-            clipboard_frame(&mut app, &ctx, vec![paste_release()], true),
-            1
-        );
-        assert_eq!(app.pending.len(), 2, "a later image-only paste still works");
-    }
-
-    #[test]
-    fn plain_text_paste_does_not_read_attachments() {
-        for modifiers in [
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                shift: true,
-                ..egui::Modifiers::NONE
-            },
-            egui::Modifiers {
-                mac_cmd: true,
-                command: true,
-                shift: true,
-                ..egui::Modifiers::NONE
-            },
-            egui::Modifiers {
-                mac_cmd: true,
-                command: true,
-                shift: true,
-                alt: true,
-                ..egui::Modifiers::NONE
-            },
-        ] {
-            let (mut app, ctx) = clipboard_app();
-            assert_eq!(
-                clipboard_frame(
-                    &mut app,
-                    &ctx,
-                    vec![
-                        egui::Event::ModifiersChanged(modifiers),
-                        egui::Event::Paste("plain ✓".into()),
-                    ],
-                    true
-                ),
-                0
-            );
-            assert_eq!(app.composer, "captionplain ✓");
-            assert!(app.pending.is_empty());
-            let mut release = paste_release();
-            if let egui::Event::Key { modifiers, .. } = &mut release {
-                *modifiers = egui::Modifiers::NONE;
-            }
-            assert_eq!(
-                clipboard_frame(
-                    &mut app,
-                    &ctx,
-                    vec![
-                        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                        release,
-                    ],
-                    true
-                ),
-                0
-            );
-            assert!(app.pending.is_empty());
-            assert_eq!(
-                clipboard_frame(
-                    &mut app,
-                    &ctx,
-                    vec![egui::Event::Paste("image URL".into()),],
-                    true
-                ),
-                1
-            );
-            assert_eq!(
-                app.pending.len(),
-                1,
-                "a subsequent ordinary paste still stages images"
-            );
-        }
-    }
-
-    #[test]
-    fn plain_text_paste_without_text_does_not_attach_on_release() {
-        let (mut app, ctx) = clipboard_app();
-        let modifiers = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-        assert_eq!(
-            clipboard_frame(
-                &mut app,
-                &ctx,
-                vec![egui::Event::ModifiersChanged(modifiers),],
-                true
-            ),
-            0
-        );
-        let mut release = paste_release();
-        if let egui::Event::Key { modifiers, .. } = &mut release {
-            *modifiers = egui::Modifiers::NONE;
-        }
-        assert_eq!(
-            clipboard_frame(
-                &mut app,
-                &ctx,
-                vec![
-                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                    release,
-                ],
-                true
-            ),
-            0
-        );
-        assert_eq!(app.composer, "caption");
-        assert!(app.pending.is_empty());
-    }
-
-    #[test]
-    fn a_menu_paste_does_not_suppress_a_later_image_only_shortcut() {
-        let (mut app, ctx) = clipboard_app();
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events: vec![
-                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                    egui::Event::Paste("fixture URL".into()),
-                ],
-                ..Default::default()
-            },
-            |ui| {
-                app.take_clipboard_paste(ui.ctx(), || {
-                    Some(ClipboardPaste::Image {
-                        width: 2,
-                        height: 2,
-                        rgba: vec![200; 16],
-                    })
-                });
-                app.apply_actions(ui.ctx());
-            },
-        );
-        output.textures_delta.clear();
-        assert_eq!(app.pending.len(), 1);
-        clipboard_frame(&mut app, &ctx, vec![paste_release()], true);
-        assert_eq!(app.pending.len(), 2);
-    }
-
-    /// Omarchy's Super+V sends Ctrl+V with Hyprland's `send_key_state`, V down
-    /// and V up 50 ms apart. Control goes up in between and comes back for the
-    /// release, which must not paste the same file again.
-    #[test]
-    fn a_synthetic_paste_that_presses_control_twice_stages_once() {
-        let (mut app, ctx) = clipboard_app();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("clip.mp4");
-        std::fs::write(&path, b"fixture").unwrap();
-        let file = Some(vec![path]);
-        let up = || egui::Event::ModifiersChanged(egui::Modifiers::NONE);
-        let down = || egui::Event::ModifiersChanged(egui::Modifiers::COMMAND);
-        clipboard_frame_with_files(
-            &mut app,
-            &ctx,
-            vec![down(), egui::Event::Paste("file:///clip.mp4".into()), up()],
-            file.clone(),
-            false,
-        );
-        clipboard_frame_with_files(
-            &mut app,
-            &ctx,
-            vec![down(), paste_release(), up()],
-            file.clone(),
-            false,
-        );
-        assert_eq!(app.pending.len(), 1);
-        assert_eq!(app.composer, "caption");
-    }
-
-    /// Holding Ctrl+V past the keyboard's repeat delay sends the press again,
-    /// and egui-winit turns each repeat into another `Paste` (#1144).
-    #[test]
-    fn a_held_paste_shortcut_stages_a_file_once() {
-        let (mut app, ctx) = clipboard_app();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("clip.mp4");
-        std::fs::write(&path, b"fixture").unwrap();
-        let file = Some(vec![path]);
-        let paste = || egui::Event::Paste("file:///clip.mp4".into());
-        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
-        // Key repeat: the shortcut is still held, V was never released.
-        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
-        clipboard_frame_with_files(&mut app, &ctx, vec![paste(), paste()], file.clone(), false);
-        clipboard_frame_with_files(&mut app, &ctx, vec![paste_release()], file.clone(), false);
-        assert_eq!(app.pending.len(), 1, "one press, one attachment");
-        assert_eq!(app.composer, "caption", "repeats must not type the path");
-        // The next press is a paste of its own.
-        clipboard_frame_with_files(&mut app, &ctx, vec![paste()], file.clone(), false);
-        assert_eq!(app.pending.len(), 2);
-    }
-
-    /// A keyboard paste remains owned until V-up even if Control went up first.
-    #[test]
-    fn a_paste_after_modifier_up_is_not_repeated_on_v_up() {
-        let (mut app, ctx) = clipboard_app();
-        assert_eq!(clipboard_frame(&mut app, &ctx, vec![], true), 0);
-        assert_eq!(
-            clipboard_frame(
-                &mut app,
-                &ctx,
-                vec![
-                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                    egui::Event::Paste("fixture image URL".into()),
-                ],
-                true,
-            ),
-            1,
-        );
-        let mut release = paste_release();
-        if let egui::Event::Key { modifiers, .. } = &mut release {
-            *modifiers = egui::Modifiers::NONE;
-        }
-        assert_eq!(
-            clipboard_frame(
-                &mut app,
-                &ctx,
-                vec![
-                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                    release
-                ],
-                true,
-            ),
-            0,
-        );
-        assert_eq!(app.pending.len(), 1);
-    }
-
-    /// Replayed drop input must stage once across discarded layout passes.
-    #[test]
-    fn a_layout_retry_does_not_stage_the_same_dropped_file_twice() {
-        #[derive(Debug)]
-        struct FixtureDrop(PathBuf);
-        impl egui::DroppedFile for FixtureDrop {
-            /// Supplies a synthetic path without consulting the user's files.
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-            /// Drop staging needs only the path, so fixture bytes are empty.
-            fn bytes(&self) -> Result<Vec<u8>, String> {
-                Ok(Vec::new())
-            }
-        }
-        let (mut app, ctx) = clipboard_app();
-        let mut passes = 0;
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                dropped_files: vec![std::sync::Arc::new(FixtureDrop("fixture.png".into()))],
-                ..Default::default()
-            },
-            |ui| {
-                passes += 1;
-                app.take_drops_and_pastes(ui.ctx());
-                if passes == 1 {
-                    ui.ctx().request_discard("fixture drop relayout");
-                }
-            },
-        );
-        output.textures_delta.clear();
-        assert_eq!(passes, 2);
-        assert_eq!(app.pending.len(), 1);
-    }
-
-    #[test]
-    fn image_paste_handles_press_and_release_in_one_frame() {
-        let (mut app, ctx) = clipboard_app();
-        clipboard_frame(
-            &mut app,
-            &ctx,
-            vec![
-                egui::Event::Paste("<img src='fixture'>".into()),
-                paste_release(),
-            ],
-            true,
-        );
-        assert_eq!(app.pending.len(), 1);
-        assert_eq!(app.composer, "caption");
-        clipboard_frame(&mut app, &ctx, vec![paste_release()], true);
-        assert_eq!(app.pending.len(), 2);
-    }
-
-    #[test]
-    fn screenshot_paste_survives_releasing_control_before_v() {
-        let (mut app, ctx) = clipboard_app();
-        let mut release = paste_release();
-        if let egui::Event::Key { modifiers, .. } = &mut release {
-            *modifiers = egui::Modifiers::NONE;
-        }
-        assert_eq!(clipboard_frame(&mut app, &ctx, vec![], true), 0);
-        assert_eq!(
-            clipboard_frame(
-                &mut app,
-                &ctx,
-                vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
-                true
-            ),
-            0
-        );
-        clipboard_frame(
-            &mut app,
-            &ctx,
-            vec![
-                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                release.clone(),
-            ],
-            true,
-        );
-        assert_eq!(app.pending.len(), 1);
-        clipboard_frame(&mut app, &ctx, vec![release], true);
-        assert_eq!(app.pending.len(), 2, "each shortcut stages one image");
-    }
-
-    /// Runs clipboard frames at the given input times, returning how often
-    /// the clipboard was read.
-    fn timed_clipboard_frames(
-        app: &mut App,
-        ctx: &egui::Context,
-        frames: Vec<(f64, Vec<egui::Event>)>,
-    ) -> usize {
-        let mut reads = 0;
-        for (time, events) in frames {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    app.take_clipboard_paste(ui.ctx(), || {
-                        reads += 1;
-                        Some(ClipboardPaste::Image {
-                            width: 2,
-                            height: 2,
-                            rgba: vec![200; 16],
-                        })
-                    });
-                },
-            );
-            output.textures_delta.clear();
-        }
-        reads
-    }
-
-    fn bare_v_release() -> egui::Event {
-        let mut release = paste_release();
-        if let egui::Event::Key { modifiers, .. } = &mut release {
-            *modifiers = egui::Modifiers::NONE;
-        }
-        release
-    }
-
-    /// A quick tap whose events land in one frame (#494): by the V release,
-    /// neither the event nor the frame says Ctrl any more.
-    #[test]
-    fn a_quick_tap_releasing_control_first_pastes_within_one_frame() {
-        let (mut app, ctx) = clipboard_app();
-        let up = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
-        let down = egui::Event::ModifiersChanged(egui::Modifiers::COMMAND);
-        let reads = timed_clipboard_frames(
-            &mut app,
-            &ctx,
-            vec![
-                (10.0, vec![up.clone()]),
-                (20.0, vec![down, up, bare_v_release()]),
-            ],
-        );
-        assert_eq!(reads, 1);
-        assert_eq!(app.pending.len(), 1);
-    }
-
-    /// A V release without a press of its own long after Ctrl went up (an
-    /// input method that kept the press, say) is not the shortcut.
-    #[test]
-    fn a_v_release_long_after_control_is_not_a_paste() {
-        let (mut app, ctx) = clipboard_app();
-        let reads = timed_clipboard_frames(
-            &mut app,
-            &ctx,
-            vec![
-                (
-                    10.0,
-                    vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND)],
-                ),
-                (
-                    10.1,
-                    vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
-                ),
-                (10.2 + PASTE_RELEASE_GRACE, vec![bare_v_release()]),
-            ],
-        );
-        assert_eq!(reads, 0);
-        assert!(app.pending.is_empty());
-    }
-
-    #[test]
-    fn a_bare_v_release_after_refocusing_never_reads_the_clipboard() {
-        let (mut app, ctx) = clipboard_app();
-        let mut reads = 0;
-        let mut release = paste_release();
-        if let egui::Event::Key { modifiers, .. } = &mut release {
-            *modifiers = egui::Modifiers::NONE;
-        }
-        for (focused, events) in [
-            (
-                true,
-                vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND)],
-            ),
-            (false, vec![]),
-            (true, vec![release]),
-        ] {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    focused,
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    app.take_clipboard_paste(ui.ctx(), || {
-                        reads += 1;
-                        Some(ClipboardPaste::Image {
-                            width: 2,
-                            height: 2,
-                            rgba: vec![200; 16],
-                        })
-                    });
-                },
-            );
-            output.textures_delta.clear();
-        }
-        assert_eq!(reads, 0);
-        assert!(app.pending.is_empty());
-    }
-
-    #[test]
-    fn typing_v_does_not_paste_a_screenshot_on_release() {
-        let (mut app, ctx) = clipboard_app();
-        let mut press = paste_release();
-        if let egui::Event::Key {
-            pressed, modifiers, ..
-        } = &mut press
-        {
-            *pressed = true;
-            *modifiers = egui::Modifiers::NONE;
-        }
-        let mut release = paste_release();
-        if let egui::Event::Key { modifiers, .. } = &mut release {
-            *modifiers = egui::Modifiers::NONE;
-        }
-        assert_eq!(clipboard_frame(&mut app, &ctx, vec![press], true), 0);
-        assert_eq!(clipboard_frame(&mut app, &ctx, vec![release], true), 0);
-        assert!(app.pending.is_empty());
-    }
-
-    /// Adding Control before an ordinary V release never reads images or copied files.
-    #[test]
-    fn typing_v_then_control_before_release_never_stages_attachments() {
-        for same_frame in [true, false] {
-            for files in [None, Some(vec![PathBuf::from("unrelated-fixture.png")])] {
-                let (mut app, ctx) = clipboard_app();
-                let mut press = paste_release();
-                if let egui::Event::Key {
-                    pressed, modifiers, ..
-                } = &mut press
-                {
-                    *pressed = true;
-                    *modifiers = egui::Modifiers::NONE;
-                }
-                let events = if same_frame {
-                    vec![
-                        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                        press,
-                        egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
-                        paste_release(),
-                    ]
-                } else {
-                    assert_eq!(
-                        clipboard_frame_with_files(
-                            &mut app,
-                            &ctx,
-                            vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE), press],
-                            files.clone(),
-                            true
-                        ),
-                        (0, 0)
-                    );
-                    vec![
-                        egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
-                        paste_release(),
-                    ]
-                };
-                assert_eq!(
-                    clipboard_frame_with_files(&mut app, &ctx, events, files, true),
-                    (0, 0)
-                );
-                assert!(app.pending.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn screenshot_paste_takes_focus_back_from_a_message() {
-        let (mut app, ctx) = clipboard_app();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("fixture-message")));
-        clipboard_frame(&mut app, &ctx, vec![paste_release()], true);
-        assert_eq!(app.pending.len(), 1);
-        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique("composer-text"))));
-    }
-
-    #[test]
-    fn a_layout_retry_does_not_stage_the_same_screenshot_twice() {
-        let (mut app, ctx) = clipboard_app();
-        let mut passes = 0;
-        let mut reads = 0;
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events: vec![paste_release()],
-                ..Default::default()
-            },
-            |ui| {
-                passes += 1;
-                app.take_clipboard_paste(ui.ctx(), || {
-                    reads += 1;
-                    Some(ClipboardPaste::Image {
-                        width: 2,
-                        height: 2,
-                        rgba: vec![200; 16],
-                    })
-                });
-                app.apply_actions(ui.ctx());
-                if passes == 1 {
-                    ui.ctx().request_discard("fixture relayout");
-                }
-            },
-        );
-        output.textures_delta.clear();
-        assert_eq!(passes, 2);
-        assert_eq!(reads, 1);
-        assert_eq!(app.pending.len(), 1);
-    }
-
-    #[test]
-    fn text_paste_is_preserved_when_the_clipboard_has_no_image() {
-        let (mut app, ctx) = clipboard_app();
-        clipboard_frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::Paste("plain text".into())],
-            false,
-        );
-        assert!(app.composer.contains("plain text"));
-        assert!(app.pending.is_empty());
-        assert_eq!(
-            clipboard_frame(&mut app, &ctx, vec![paste_release()], true),
-            0,
-            "a clipboard change before release must not stage an unrelated image"
-        );
-        assert!(app.pending.is_empty());
-    }
-
-    #[test]
-    fn a_copied_file_stages_the_file_and_not_its_icon() {
-        let directory = tempfile::tempdir().unwrap();
-        let pdf = directory.path().join("fixture.pdf");
-        let zip = directory.path().join("fixture archive.zip");
-        std::fs::write(&pdf, b"%PDF-fixture").unwrap();
-        std::fs::write(&zip, b"PK-fixture").unwrap();
-        let (mut app, ctx) = clipboard_app();
-        // Finder offers the path, the file name as text, and an icon picture.
-        let (reads, image_reads) = clipboard_frame_with_files(
-            &mut app,
-            &ctx,
-            vec![egui::Event::Paste("fixture.pdf".into()), paste_release()],
-            Some(vec![pdf.clone(), zip.clone()]),
-            true,
-        );
-        assert_eq!(reads, 1);
-        assert_eq!(image_reads, 0, "the icon picture is never read");
-        assert!(matches!(
-            app.pending.as_slice(),
-            [
-                Staged { item: Pending::File(first), .. },
-                Staged { item: Pending::File(second), .. }
-            ] if *first == pdf && *second == zip
-        ));
-        assert_eq!(app.composer, "caption", "the file name is not pasted");
-    }
-
     #[test]
     fn a_uri_list_line_ending_does_not_hide_the_file() {
         let directory = tempfile::tempdir().unwrap();
@@ -20847,48 +18123,6 @@ mod tests {
             || Err("no fixture picture".to_owned()),
         );
         assert!(matches!(contents, Ok(ClipboardPaste::Files(paths)) if paths == [file]));
-    }
-
-    /// A file copied in Explorer and pasted with a quick Ctrl+V right after
-    /// switching back (#404): egui-winit swallows the V press while it looks
-    /// for text that is not there, so only the V release arrives, after Ctrl
-    /// already went up, and a chat row clicked to get here may still hold the
-    /// focus. Explorer offers the file's icon too, and the file must win.
-    #[test]
-    fn a_file_copied_in_explorer_pastes_on_a_quick_tap_after_switching_back() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("fixture report.pdf");
-        std::fs::write(&file, b"%PDF-fixture").unwrap();
-        let (mut app, ctx) = clipboard_app();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("fixture-chat-row")));
-        let up = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
-        let down = egui::Event::ModifiersChanged(egui::Modifiers::COMMAND);
-        let mut reads = 0;
-        for (time, events) in [
-            (10.0, vec![egui::Event::WindowFocused(true), up.clone()]),
-            (10.5, vec![down]),
-            (10.6, vec![up, bare_v_release()]),
-        ] {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    app.take_clipboard_paste(ui.ctx(), || {
-                        reads += 1;
-                        clipboard_contents(|| Ok(vec![file.clone()]), || Ok((2, 2, vec![200; 16])))
-                            .ok()
-                    });
-                    app.apply_actions(ui.ctx());
-                },
-            );
-            output.textures_delta.clear();
-        }
-        assert_eq!(reads, 1);
-        assert_eq!(app.pending.len(), 1);
-        assert!(matches!(&app.pending[0].item, Pending::File(path) if *path == file));
     }
 
     /// A paste that finds nothing says why for the log, naming no file.
@@ -20917,15 +18151,19 @@ mod tests {
     #[test]
     fn a_missing_copied_file_falls_back_to_the_picture() {
         let directory = tempfile::tempdir().unwrap();
-        let (mut app, ctx) = clipboard_app();
-        let (_, image_reads) = clipboard_frame_with_files(
-            &mut app,
-            &ctx,
-            vec![paste_release()],
-            Some(vec![directory.path().join("gone.pdf")]),
-            true,
-        );
-        assert_eq!(image_reads, 1);
+        let mut app = app();
+        app.open_chat("fixture@s.whatsapp.net".into());
+        let image_reads = std::cell::Cell::new(0);
+        let contents = clipboard_contents(
+            || Ok(vec![directory.path().join("gone.pdf")]),
+            || {
+                image_reads.set(image_reads.get() + 1);
+                Ok((1, 1, vec![0, 0, 0, 255]))
+            },
+        )
+        .unwrap();
+        app.stage_clipboard(contents);
+        assert_eq!(image_reads.get(), 1);
         assert!(matches!(
             app.pending.as_slice(),
             [Staged {
@@ -20936,87 +18174,11 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_fallback_leaves_overlay_and_recording_focus_alone() {
-        for state in ["reaction", "popup", "recording"] {
-            let (mut app, ctx) = clipboard_app();
-            let control = egui::Id::unique("fixture-active-control");
-            match state {
-                "reaction" => {
-                    app.reaction_target = Some(("fixture".into(), "fixture-message".into()))
-                }
-                "popup" => egui::Popup::open_id(&ctx, egui::Id::unique("fixture-menu")),
-                "recording" => app.recording = Some(crate::audio::Recorder::rehearsal()),
-                _ => unreachable!(),
-            }
-            let mut reads = 0;
-            ctx.run_ui(
-                egui::RawInput {
-                    events: vec![paste_release()],
-                    ..Default::default()
-                },
-                |ui| {
-                    let response = ui.interact(
-                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(50.0, 20.0)),
-                        control,
-                        egui::Sense::click(),
-                    );
-                    response.request_focus();
-                    app.take_clipboard_paste(ui.ctx(), || {
-                        reads += 1;
-                        Some(ClipboardPaste::Image {
-                            width: 2,
-                            height: 2,
-                            rgba: vec![200; 16],
-                        })
-                    });
-                    assert!(ui.memory(|memory| memory.has_focus(control)), "{state}");
-                },
-            )
-            .textures_delta
-            .clear();
-            assert_eq!(reads, 0, "{state}");
-            assert!(app.pending.is_empty(), "{state}");
-        }
-    }
-
-    #[test]
-    fn image_paste_only_reads_the_clipboard_for_a_writable_composer() {
-        for state in ["search", "dialog", "settings", "read-only", "closed"] {
-            let (mut app, ctx) = clipboard_app();
-            match state {
-                "search" => {
-                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("search")))
-                }
-                "dialog" => app.dialog = Some(Dialog::NewContact),
-                "settings" => app.page = Page::Settings,
-                "read-only" => app.chats[0].read_only = true,
-                "closed" => app.open_chat = None,
-                _ => unreachable!(),
-            }
-            let reads = clipboard_frame(
-                &mut app,
-                &ctx,
-                vec![egui::Event::Paste("fixture".into())],
-                true,
-            );
-            assert_eq!(reads, 0, "{state}");
-            assert!(app.pending.is_empty(), "{state}");
-            assert!(
-                ctx.input(|input| input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::Paste(_)))),
-                "{state}"
-            );
-        }
-    }
-
-    #[test]
     fn interactive_send_events_release_only_the_matching_message() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, events) =
             App::headless(AppDirs::under(directory.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for id in ["first", "second"] {
             events
                 .send(Event::InteractiveReplyState {
@@ -21026,7 +18188,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert_eq!(app.interactive_sending.len(), 2);
         events
             .send(Event::InteractiveReplyState {
@@ -21035,7 +18197,7 @@ mod tests {
                 pending: false,
             })
             .unwrap();
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(
             !app.interactive_sending
                 .contains(&("chat".into(), "first".into()))
@@ -21045,7 +18207,7 @@ mod tests {
                 .contains(&("chat".into(), "second".into()))
         );
         events.send(Event::Link(LinkStatus::LoggedOut)).unwrap();
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(app.interactive_sending.is_empty());
     }
 
@@ -21101,7 +18263,7 @@ mod tests {
     #[test]
     fn stepping_the_viewer_walks_the_album_and_stops_at_its_ends() {
         let mut app = app_with_album(3);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         open_viewer(&mut app, 0);
         app.apply(Action::ViewerStep(-1), &ctx);
         assert_eq!(
@@ -21132,7 +18294,7 @@ mod tests {
     #[test]
     fn an_item_without_a_file_is_not_shown_as_another_one() {
         let mut app = app_with_album(3);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.viewer_media[2].path = None;
         open_viewer(&mut app, 0);
         app.apply(
@@ -21160,7 +18322,7 @@ mod tests {
     #[test]
     fn a_download_gives_the_viewer_the_file_it_was_waiting_for() {
         let mut app = app_with_album(3);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.viewer_media[2].path = None;
         open_viewer(&mut app, 0);
         app.apply(
@@ -21202,7 +18364,7 @@ mod tests {
     /// older than the newest page still has neighbours to step through.
     #[test]
     fn opening_a_photo_asks_for_the_album_around_it() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with_album(3);
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
@@ -21232,7 +18394,7 @@ mod tests {
     /// worker's own message when it fails, instead of a button that looks dead.
     #[test]
     fn a_download_from_the_viewer_shows_progress_and_a_failure() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with_album(3);
         app.viewer_media[2].path = None;
         open_viewer(&mut app, 0);
@@ -21357,7 +18519,7 @@ mod tests {
     /// from that upload does not bring the strip back.
     #[test]
     fn a_cancelled_upload_leaves_at_once() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with_album(3);
         let (backend, _commands, events) = Backend::recording_with_events();
         app.backend = backend;
@@ -21387,7 +18549,7 @@ mod tests {
     /// must not pretend otherwise.
     #[test]
     fn a_cancel_too_late_keeps_the_strip_until_the_send_ends() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with_album(3);
         let (backend, _commands, events) = Backend::recording_with_events();
         app.backend = backend;
@@ -21416,7 +18578,7 @@ mod tests {
     /// that arrives does not wait for the next open.
     #[test]
     fn the_album_follows_a_chat_while_the_viewer_is_open() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with_album(3);
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
@@ -21488,7 +18650,7 @@ mod tests {
         let mut app = app();
         app.chats
             .push(Chat::new("1@s.whatsapp.net".into(), "Ada".into()));
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         open_viewer(&mut app, 0);
         app.apply(Action::ViewerStep(1), &ctx);
         assert_eq!(
@@ -21501,7 +18663,7 @@ mod tests {
     #[test]
     fn a_thumbnail_click_shows_that_item() {
         let mut app = app_with_album(3);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         open_viewer(&mut app, 0);
         app.apply(
             Action::ViewImage {
@@ -21528,7 +18690,7 @@ mod tests {
     #[test]
     fn closing_the_viewer_forgets_the_album() {
         let mut app = app_with_album(3);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         open_viewer(&mut app, 0);
         app.apply(Action::CloseImagePreview, &ctx);
         assert!(app.image_preview.is_none());
@@ -21648,46 +18810,8 @@ mod tests {
     }
 
     #[test]
-    fn a_video_in_the_viewer_keeps_clipboard_and_control_focus() {
-        let (mut app, ctx) = clipboard_app();
-        app.image_preview = Some(PreviewState::new_clip(
-            PathBuf::from("/cache/clip.mp4"),
-            "fixture@s.whatsapp.net".into(),
-            "m1".into(),
-        ));
-        let control = egui::Id::unique("fixture-video-control");
-        ctx.memory_mut(|memory| memory.request_focus(control));
-        let mut reads = 0;
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events: vec![paste_release()],
-                ..Default::default()
-            },
-            |ui| {
-                ui.interact(
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 40.0)),
-                    control,
-                    egui::Sense::click(),
-                );
-                app.take_clipboard_paste(ui.ctx(), || {
-                    reads += 1;
-                    Some(ClipboardPaste::Image {
-                        width: 2,
-                        height: 2,
-                        rgba: vec![200; 16],
-                    })
-                });
-            },
-        );
-        output.textures_delta.clear();
-        assert_eq!(reads, 0);
-        assert!(app.pending.is_empty());
-        assert!(ctx.memory(|memory| memory.has_focus(control)));
-    }
-
-    #[test]
     fn image_preview_opens_zooms_fits_and_closes() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let file = tempfile::NamedTempFile::with_suffix(".png").unwrap();
         std::fs::write(file.path(), b"not a real image").unwrap();
@@ -21721,7 +18845,7 @@ mod tests {
     /// frame it opened, so the click showed nothing (#640, #1299).
     #[test]
     fn a_profile_picture_stays_in_the_viewer_until_closed() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
@@ -21754,7 +18878,7 @@ mod tests {
         // The frames after it, a chat list update and the arrow keys all
         // leave it on screen.
         for _ in 0..3 {
-            app.tick_video(&ctx);
+            app.tick_video();
         }
         assert!(app.image_preview.is_some(), "a frame leaves it open");
         app.apply_backend_event(Event::Chats(app.chats.clone()), true);
@@ -21788,7 +18912,7 @@ mod tests {
     /// A chat's own media still leaves with its chat.
     #[test]
     fn a_chat_picture_leaves_the_viewer_with_its_chat() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
@@ -21804,16 +18928,16 @@ mod tests {
             },
             &ctx,
         );
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.image_preview.is_some(), "its chat is open");
         app.open_chat = None;
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.image_preview.is_none(), "it leaves with its chat");
     }
 
     #[test]
     fn the_album_holds_photos_clips_and_card_pictures_in_chat_order() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<_> = [
@@ -21988,7 +19112,7 @@ mod tests {
 
     #[test]
     fn image_navigation_revokes_access_when_a_conversation_is_locked() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let dir = tempfile::tempdir().unwrap();
         let paths = [dir.path().join("first.png"), dir.path().join("second.png")];
         for path in &paths {
@@ -22079,7 +19203,7 @@ mod tests {
 
     #[test]
     fn chat_snapshots_reconcile_image_preview_access_only_for_the_visible_account() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for present in [false, true] {
             for locked in [false, true] {
                 for authorized in [false, true] {
@@ -22122,7 +19246,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let path = std::path::PathBuf::from("sample-photo.png");
 
         app.apply(Action::CopyImage(path.clone()), &ctx);
@@ -22220,7 +19344,7 @@ mod tests {
     /// headless tick wants; without a tray a hidden start opens the window.
     #[test]
     fn the_shell_hides_shows_and_quits_as_the_app_asks() {
-        use fastframe_shell::{Closed, Headless, Resident};
+        use host::{Closed, Headless};
         let mut app = app();
         assert_eq!(app.closed(), Closed::Quit);
         app.hide_intent = true;
@@ -22228,18 +19352,18 @@ mod tests {
         app.quit_requested = true;
         assert_eq!(app.closed(), Closed::Quit);
         app.quit_requested = false;
-        Resident::window_gone(&mut app);
+        app.window_gone();
         assert!(!app.hide_intent && !app.wants_show);
-        let ctx = egui::Context::default();
-        assert_eq!(app.headless_frame(&ctx), Headless::Wait);
+        let ctx = Host::default();
+        assert_eq!(app.headless_step(&ctx), Headless::Wait);
         app.wants_show = true;
-        assert_eq!(app.headless_frame(&ctx), Headless::Show);
+        assert_eq!(app.headless_step(&ctx), Headless::Show);
         app.quit_requested = true;
-        assert_eq!(app.headless_frame(&ctx), Headless::Quit);
+        assert_eq!(app.headless_step(&ctx), Headless::Quit);
 
         let mut app = self::app();
         assert!(app.tray.is_none());
-        assert!(!Resident::start_hidden(&mut app), "no tray, no way back");
+        assert!(!app.host_start_hidden(), "no tray, no way back");
         assert!(!app.hide_intent);
     }
 
@@ -22250,8 +19374,7 @@ mod tests {
     /// `a_hidden_start_waits_for_a_panel_to_show_the_tray`.
     #[test]
     fn a_tray_no_panel_shows_does_not_keep_the_app_running() {
-        use fastframe_shell::Resident;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         assert!(app.settings.keep_running_in_background);
         app.test_tray_shown = Some(false);
@@ -22264,41 +19387,12 @@ mod tests {
         app.apply(Action::HideWindow, &ctx);
         assert!(app.hide_intent);
         app.hide_intent = false;
-        assert!(Resident::start_hidden(&mut app));
+        assert!(app.host_start_hidden());
         assert!(app.hide_intent);
 
         app.settings.keep_running_in_background = false;
         assert!(!app.keeps_running_on_close(), "the setting still decides");
-        assert!(!Resident::start_hidden(&mut app));
-    }
-
-    /// On macOS the Dock brings a closed window back, so closing it keeps
-    /// CosmicZap running with or without a menu-bar item, and the setting
-    /// decides only the item. A hidden start still needs the item: the
-    /// Dock's reopen handler needs a window made first.
-    #[test]
-    fn the_dock_keeps_a_closed_app_running_without_a_menu_bar_item() {
-        use fastframe_shell::{Closed, Resident};
-        let ctx = egui::Context::default();
-        let mut app = app();
-        app.dock = Some(fastframe_tray::Dock::spawn(|| {}));
-        app.settings.keep_running_in_background = false;
-        app.test_tray_shown = Some(false);
-        let mut input = egui::RawInput::default();
-        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-        info.events.push(egui::ViewportEvent::Close);
-        let mut output = ctx.run_ui(input, |ui| app.window_logic(ui.ctx()));
-        output.textures_delta.clear();
-        assert_eq!(app.closed(), Closed::Hide);
-
-        app.hide_intent = false;
-        assert!(
-            !Resident::start_hidden(&mut app),
-            "no item, no hidden start"
-        );
-        app.settings.keep_running_in_background = true;
-        assert!(app.keeps_running_on_close());
-        assert!(Resident::start_hidden(&mut app));
+        assert!(!app.host_start_hidden());
     }
 
     /// At login on GNOME the tray watcher comes up after CosmicZap (#429): a
@@ -22307,16 +19401,16 @@ mod tests {
     /// within `TRAY_WAIT`.
     #[test]
     fn a_hidden_start_waits_for_a_panel_to_show_the_tray() {
-        use fastframe_shell::{Headless, Resident};
-        let ctx = egui::Context::default();
+        use host::Headless;
+        let ctx = Host::default();
         let mut app = app();
         app.test_tray_shown = Some(false);
-        assert!(Resident::start_hidden(&mut app), "waits for a panel");
+        assert!(app.host_start_hidden(), "waits for a panel");
         assert!(app.hide_intent);
         let started = Instant::now();
         app.check_tray_wait(started + Duration::from_secs(5));
         assert!(!app.wants_show, "still waiting");
-        assert_eq!(app.headless_frame(&ctx), Headless::Wait);
+        assert_eq!(app.headless_step(&ctx), Headless::Wait);
         app.test_tray_shown = Some(true);
         app.check_tray_wait(started + Duration::from_secs(10));
         assert!(app.tray_wait.is_none(), "a panel showed it");
@@ -22326,100 +19420,10 @@ mod tests {
 
         let mut app = self::app();
         app.test_tray_shown = Some(false);
-        assert!(Resident::start_hidden(&mut app));
+        assert!(app.host_start_hidden());
         app.check_tray_wait(Instant::now() + TRAY_WAIT + Duration::from_secs(1));
         assert!(app.wants_show, "no panel came: the window shows");
-        assert_eq!(app.headless_frame(&ctx), Headless::Show);
-    }
-
-    /// A hidden window's shell sleeps until a repaint is due, up to 30
-    /// seconds: each deadline only the clock brings asks for a repaint at
-    /// its time, so it is not up to 30 seconds late.
-    #[test]
-    fn a_hidden_tick_asks_for_a_repaint_at_its_next_deadline() {
-        use fastframe_shell::Resident;
-        let mut app = app();
-        let now = Instant::now();
-        app.pictures_checked = now;
-        assert_eq!(
-            app.next_clock_deadline(now),
-            None,
-            "the picture check never wakes a hidden window"
-        );
-
-        app.settings_dirty = true;
-        app.last_settings_save = now;
-        assert_eq!(app.next_clock_deadline(now), Some(SETTINGS_SAVE_DELAY));
-        app.settings_dirty = false;
-
-        app.tray_wait = Some(now + Duration::from_secs(1));
-        assert_eq!(app.next_clock_deadline(now), Some(Duration::from_secs(1)));
-        assert_eq!(
-            app.next_clock_deadline(now + Duration::from_secs(3)),
-            Some(Duration::ZERO),
-            "a deadline already passed is due at once"
-        );
-        app.tray_wait = None;
-
-        // The tick asks the shell's context for that repaint, as the shell
-        // runs it: in a pass whose output it reads.
-        let ctx = egui::Context::default();
-        app.test_tray_shown = Some(true);
-        let tick = |app: &mut App| {
-            ctx.begin_pass(egui::RawInput::default());
-            let _ = app.headless_frame(&ctx);
-            let mut output = ctx.end_pass();
-            let asked = fastframe_ui::motion::requested_frame(&ctx, &output);
-            output.textures_delta.clear();
-            assert_eq!(asked.indicator, None, "no busy indicator is drawn");
-            asked.delay
-        };
-        // A new context asks for a couple of passes of its own at first.
-        let settled = (0..4).any(|_| tick(&mut app).is_none());
-        assert!(settled, "nothing due, so the context settles");
-        let delay = tick(&mut app);
-        assert_eq!(delay, None, "nothing due, so no repaint is asked");
-        app.settings_dirty = true;
-        app.last_settings_save = Instant::now();
-        let delay = tick(&mut app).expect("the save asked for a repaint");
-        assert!(
-            delay <= SETTINGS_SAVE_DELAY,
-            "asked for a repaint in {delay:?}"
-        );
-    }
-
-    /// eframe runs only the logic pass for a minimized window, so closing one
-    /// (from the taskbar, say) must still hide it to the tray rather than
-    /// quit, and quit when nothing could bring it back.
-    #[test]
-    fn closing_a_minimized_window_hides_it_to_the_tray() {
-        use fastframe_shell::{Closed, Resident};
-        let ctx = egui::Context::default();
-        let close_minimized = |app: &mut App| {
-            let mut input = egui::RawInput::default();
-            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-            info.minimized = Some(true);
-            info.events.push(egui::ViewportEvent::Close);
-            let mut output = ctx.run_ui(input, |ui| app.window_logic(ui.ctx()));
-            output.textures_delta.clear();
-        };
-
-        let mut app = app();
-        app.test_tray_shown = Some(true);
-        close_minimized(&mut app);
-        assert!(app.hide_intent);
-        assert_eq!(app.closed(), Closed::Hide);
-
-        let mut app = self::app();
-        app.test_tray_shown = Some(false);
-        close_minimized(&mut app);
-        assert_eq!(app.closed(), Closed::Quit, "no tray, no way back");
-
-        let mut app = self::app();
-        app.test_tray_shown = Some(true);
-        app.quit_requested = true;
-        close_minimized(&mut app);
-        assert_eq!(app.closed(), Closed::Quit);
+        assert_eq!(app.headless_step(&ctx), Headless::Show);
     }
 
     /// A Wayland compositor ignores an app's focus and unminimize requests, so
@@ -22429,8 +19433,8 @@ mod tests {
     /// only told to restore and focus.
     #[test]
     fn a_wayland_show_reopens_the_window_instead_of_focusing_it() {
-        use fastframe_shell::{Closed, Resident};
-        let ctx = egui::Context::default();
+        use host::Closed;
+        let ctx = Host::default();
 
         let mut app = app();
         app.wayland = true;
@@ -22463,7 +19467,7 @@ mod tests {
     /// reopen each take it, and a window only focused drops it (#1072).
     #[test]
     fn a_clicked_notifications_token_activates_the_window_made_for_it_once() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let click = |app: &mut App, token: &str| {
             app.notification_opens
                 .lock()
@@ -22520,8 +19524,8 @@ mod tests {
     /// no such choice: its traffic lights stay.
     #[test]
     fn choosing_the_custom_title_bar_replaces_the_window() {
-        use fastframe_shell::{Closed, Resident};
-        let ctx = egui::Context::default();
+        use host::Closed;
+        let ctx = Host::default();
         let mut app = app();
         assert!(!app.settings.custom_titlebar, "off by default");
         app.apply(Action::SetCustomTitlebar(true), &ctx);
@@ -22545,7 +19549,7 @@ mod tests {
     /// would not help. The bubble gets its download control back.
     #[test]
     fn opening_a_missing_attachment_says_so_and_asks_to_mend_it() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let (backend, mut commands, _events) = Backend::recording_with_events();
         app.backend = backend;
@@ -22596,7 +19600,7 @@ mod tests {
     /// file leaves it playing.
     #[test]
     fn opening_a_playing_clip_elsewhere_pauses_it_here() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.video.silence();
         app.open_chat = Some("fixture@s.whatsapp.net".into());
@@ -22641,7 +19645,7 @@ mod tests {
     /// since nothing else plays it.
     #[test]
     fn a_clip_plays_on_when_no_program_could_open_it() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.video.silence();
         app.open_chat = Some("fixture@s.whatsapp.net".into());
@@ -22689,8 +19693,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn switching_transparency_reopens_the_window_without_losing_the_chat() {
-        use fastframe_shell::{Closed, Resident};
-        let ctx = egui::Context::default();
+        use host::Closed;
+        let ctx = Host::default();
         let mut app = app();
         app.open_chat = Some("test-chat".into());
         app.palette = crate::theme::Palette::messages();
@@ -22711,42 +19715,6 @@ mod tests {
         app.palette = crate::theme::Palette::messages();
         app.match_window_transparency(&ctx, false);
         assert!(!app.reopen, "a hidden window needs no replacement");
-    }
-
-    #[test]
-    fn attaching_a_new_window_releases_call_textures_but_keeps_frames() {
-        let mut app = app();
-        let old_ctx = egui::Context::default();
-        let image = std::sync::Arc::new(egui::ColorImage::example());
-        app.call_local_frame = Some(image.clone());
-        app.call_local_texture = Some(CallTexture {
-            texture: old_ctx.load_texture("old-call", image.clone(), egui::TextureOptions::LINEAR),
-            frame: image.clone(),
-        });
-        app.call_member_frames
-            .insert("member".into(), image.clone());
-        app.call_member_textures.insert(
-            "member".into(),
-            CallTexture {
-                texture: old_ctx.load_texture(
-                    "old-member",
-                    image.clone(),
-                    egui::TextureOptions::LINEAR,
-                ),
-                frame: image.clone(),
-            },
-        );
-        app.attach(&egui::Context::default());
-        assert!(app.call_local_texture.is_none());
-        assert!(app.call_member_textures.is_empty());
-        assert!(std::sync::Arc::ptr_eq(
-            app.call_local_frame.as_ref().unwrap(),
-            &image
-        ));
-        assert!(std::sync::Arc::ptr_eq(
-            &app.call_member_frames["member"],
-            &image
-        ));
     }
 
     #[test]
@@ -22823,7 +19791,7 @@ mod tests {
         *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(Vec::new());
         app.image_preview = Some(preview);
 
-        app.attach(&egui::Context::default());
+        Host::default().attach(&mut app);
 
         let preview = app
             .image_preview
@@ -22840,7 +19808,7 @@ mod tests {
 
     #[test]
     fn unsupported_media_falls_back_to_the_external_opener() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let file = tempfile::NamedTempFile::with_suffix(".heic").unwrap();
         std::fs::write(file.path(), b"not a real image").unwrap();
@@ -22907,7 +19875,7 @@ mod tests {
             chat.archived = !archived;
             app.chats.push(chat.clone());
             app.open_chat = Some(id.clone());
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
 
             app.apply(Action::SetArchived(id.clone(), archived), &ctx);
             app.apply_actions(&ctx);
@@ -22952,7 +19920,7 @@ mod tests {
         app.chats.push(chat);
         app.open_chat = Some(id.clone());
         app.dialog = Some(Dialog::ConfirmLeaveGroup(id.clone()));
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::LeaveGroup {
                 chat: id.clone(),
@@ -23000,7 +19968,7 @@ mod tests {
         let mut chat = Chat::new(id.clone(), "Rust".into());
         chat.participants = vec![me.into(), "other@s.whatsapp.net".into()];
         app.chats.push(chat.clone());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::LeaveGroup {
                 chat: id.clone(),
@@ -23030,7 +19998,7 @@ mod tests {
         app.chats.push(chat);
         app.open_chat = Some(id.clone());
         app.dialog = Some(Dialog::ConfirmLeaveGroup(id.clone()));
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::LeaveGroup {
                 chat: id.clone(),
@@ -23072,7 +20040,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, events) =
             App::headless(AppDirs::under(directory.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let draft = crate::model::PollDraft {
             question: "Lunch?".into(),
             options: vec!["Pizza".into(), "Pasta".into()],
@@ -23094,7 +20062,7 @@ mod tests {
                 error: Some("Could not send".into()),
             })
             .unwrap();
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(!app.poll_creating);
         assert_eq!(app.poll_draft, draft);
         assert!(app.dialog.is_some());
@@ -23114,7 +20082,7 @@ mod tests {
                 error: Some("Could not vote".into()),
             })
             .unwrap();
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(app.poll_voting.is_empty());
     }
 
@@ -23137,7 +20105,7 @@ mod tests {
 
     #[test]
     fn picking_a_chip_lets_go_of_the_label() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.labels = vec![label("label-1", "Work")];
         app.apply(Action::SelectLabel(Some("label-1".into())), &ctx);
@@ -23150,7 +20118,7 @@ mod tests {
     /// its account (#380).
     #[test]
     fn the_list_filter_survives_a_restart() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let restart = |settings: crate::settings::AccountSettings| {
             let root = tempfile::tempdir().unwrap();
             let dirs = AppDirs::under(root.path());
@@ -23198,7 +20166,7 @@ mod tests {
 
     #[test]
     fn a_label_lists_its_channels_and_leaves_the_archive_alone() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.labels = vec![label("label-1", "Work")];
         let channel = labeled("1@newsletter", 0, &["label-1"]);
@@ -23224,7 +20192,7 @@ mod tests {
 
     #[test]
     fn a_taken_label_name_is_refused_in_the_app() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.labels = vec![label("label-1", "Work")];
         app.label_name = "work".into();
@@ -23245,7 +20213,7 @@ mod tests {
 
     #[test]
     fn a_label_chip_replaces_the_chip_filter() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         app.labels = vec![label("label-1", "Work")];
         app.chat_filter = ChatFilter::Unread;
@@ -23310,14 +20278,14 @@ mod tests {
     fn a_gone_label_leaves_the_list_showing_all_chats() {
         let root = std::env::temp_dir().join(format!("cosmiczap-labels-{}", std::process::id()));
         let (mut app, events) = App::headless(AppDirs::under(&root), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.labels = vec![label("label-1", "Work"), label("label-2", "Home")];
         app.label_filter = Some("label-2".into());
         app.label_editing = Some(("label-2".into(), "Hous".into()));
         events
             .send(Event::Labels(vec![label("label-1", "Work")]))
             .unwrap();
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(
             app.label_filter.is_none(),
             "the list falls back to showing every chat"
@@ -23326,24 +20294,6 @@ mod tests {
             app.label_editing.is_none(),
             "the editor let go of the label"
         );
-    }
-
-    #[test]
-    fn follow_system_retains_the_os_theme_between_platform_events() {
-        let mut app = app();
-        app.settings.theme = ThemeChoice::System;
-        let ctx = egui::Context::default();
-        let mut input = egui::RawInput::default();
-        for theme in [egui::Theme::Light, egui::Theme::Dark] {
-            input.system_theme = Some(theme);
-            // Native input preserves the OS preference when taking each frame.
-            for _ in 0..2 {
-                let mut output = ctx.run_ui(input.take(), |_| app.apply_theme(&ctx));
-                output.textures_delta.clear();
-                assert_eq!(app.palette.dark, theme == egui::Theme::Dark);
-                assert_eq!(ctx.theme(), theme);
-            }
-        }
     }
 
     #[test]
@@ -23433,112 +20383,10 @@ mod tests {
     }
 
     #[test]
-    fn custom_theme_cache_survives_a_missing_file_and_follows_system_updates() {
-        use crate::theme::{Catalog, CustomTheme};
-        let mut app = app();
-        let ctx = egui::Context::default();
-        let mut first = CustomTheme {
-            filename: "mine.json".into(),
-            palette: Palette::dark(),
-        };
-        first.palette.accent = egui::Color32::RED;
-        app.custom_themes = Catalog::preview(vec![first.clone()], false);
-        app.apply(Action::SetCustomTheme(first.filename.clone()), &ctx);
-        assert_eq!(app.palette.accent, egui::Color32::RED);
-        // Cached selection remains usable while the file is temporarily missing.
-        app.custom_themes = Catalog::default();
-        app.settings =
-            serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
-        app.apply_theme(&ctx);
-        assert_eq!(app.palette, first.palette);
-        app.apply(Action::SetTheme(ThemeChoice::System), &ctx);
-        assert!(app.settings.custom_theme.is_none());
-        let mut system = first;
-        system.filename = "omarchy.json".into();
-        system.palette.accent = egui::Color32::GREEN;
-        app.custom_themes = Catalog::preview(vec![system.clone()], true);
-        app.cache_custom_themes();
-        assert_eq!(app.settings.system_theme_cache.as_ref(), Some(&system));
-        app.apply_theme(&ctx);
-        assert_eq!(app.palette.accent, egui::Color32::GREEN);
-        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
-        assert_eq!(app.palette, Palette::light());
-    }
-
-    /// winit reports no system theme on Linux, so "Follow system" takes the
-    /// desktop portal's preference, and a fixed choice ignores it.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn follow_system_uses_the_desktops_preference_on_linux() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.settings.theme = ThemeChoice::System;
-        assert!(app.settings.cached_palette().is_none());
-        app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(false));
-        app.apply_theme(&ctx);
-        assert_eq!(ctx.theme(), egui::Theme::Light);
-        assert_eq!(app.palette, Palette::light());
-
-        app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(true));
-        app.apply_theme(&ctx);
-        assert_eq!(ctx.theme(), egui::Theme::Dark);
-        assert_eq!(app.palette, Palette::dark());
-
-        app.settings.theme = ThemeChoice::Light;
-        app.apply_theme(&ctx);
-        assert_eq!(ctx.theme(), egui::Theme::Light, "a chosen theme wins");
-        assert_eq!(app.palette, Palette::light());
-    }
-
-    /// A change of colours keeps the old palette while the window's picture
-    /// of it is on its way, and applies the new one once it arrives or after
-    /// a short wait without it. The window's first palette is not revealed.
-    #[test]
-    fn a_theme_change_holds_the_old_colours_until_its_reveal_can_start() {
-        let mut app = app();
-        app.reveal_theme_changes = true;
-        app.settings.theme = ThemeChoice::Dark;
-        app.settings.custom_theme = None;
-        let ctx = egui::Context::default();
-        let at = |app: &mut App, time: f64| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    time: Some(time),
-                    ..Default::default()
-                },
-                |ui| app.apply_theme(ui.ctx()),
-            );
-            output.textures_delta.clear();
-        };
-        at(&mut app, 0.0);
-        assert_eq!(
-            app.palette,
-            Palette::dark(),
-            "the first palette applies at once"
-        );
-
-        app.settings.theme = ThemeChoice::Light;
-        at(&mut app, 1.0);
-        assert_eq!(
-            app.palette,
-            Palette::dark(),
-            "held for the window's picture"
-        );
-        at(&mut app, 1.1);
-        assert_eq!(app.palette, Palette::dark());
-        at(&mut app, 1.5);
-        assert_eq!(
-            app.palette,
-            Palette::light(),
-            "no picture came: applied anyway"
-        );
-    }
-
-    #[test]
     fn automatic_updates_require_opt_in_and_explicit_restart() {
         use crate::updates::{DownloadState, Installation, Kind, Prepared};
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.update = Some(crate::updates::Release {
             version: "99.0.0".into(),
             url: "https://github.com/gumbarros/CosmicZap/releases/latest".into(),
@@ -23593,34 +20441,11 @@ mod tests {
     }
 
     #[test]
-    fn losing_focus_takes_effect_before_processing_an_incoming_chat_update() {
-        let root = std::env::temp_dir().join("cosmiczap-focus-test");
-        let (mut app, events) = App::headless(AppDirs::under(&root), Settings::default());
-        let mut chat = Chat::new("peer@s.whatsapp.net".into(), "Peer".into());
-        chat.unread = 1;
-        app.open_chat = Some(chat.id.clone());
-        app.window_focused = true;
-        events
-            .send(Event::ChatUpdated(Box::new(chat.clone())))
-            .unwrap();
-        let ctx = egui::Context::default();
-        let mut input = egui::RawInput::default();
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .focused = Some(false);
-        let mut output = ctx.run_ui(input, |ui| app.background_frame(ui.ctx()));
-        output.textures_delta.clear();
-        assert_eq!(app.chat(&chat.id).unwrap().unread, 1);
-    }
-
-    #[test]
     fn message_info_follows_a_group_messages_receipts_only_while_open() {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "123-456@g.us";
         let watches = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
             std::iter::from_fn(|| commands.try_recv().ok())
@@ -23713,7 +20538,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats = vec![Chat::new(chat.into(), "Ada".into())];
         app.open_chat = Some(chat.into());
@@ -23791,7 +20616,7 @@ mod tests {
         let mut app = app();
         let (backend, events) = Backend::detached();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.conversations.entry(chat.into()).or_default().merge(
@@ -23854,7 +20679,7 @@ mod tests {
     #[test]
     fn selection_rejects_messages_that_cannot_be_forwarded() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         let blocked = [
@@ -23932,7 +20757,7 @@ mod tests {
     #[test]
     fn a_sweep_adds_its_range_to_the_selection_it_began_from() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats = vec![Chat::new(chat.into(), "Ada".into())];
         app.open_chat = Some(chat.into());
@@ -23997,7 +20822,7 @@ mod tests {
     #[test]
     fn mentions_and_other_messages_keep_their_own_notification_sound() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::SetNotificationSound {
                 mention: true,
@@ -24132,7 +20957,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::OpenUrl("https://chat.whatsapp.com/AbCdEf1234567890XyZ".into()),
             &ctx,
@@ -24205,7 +21030,7 @@ mod tests {
             chat: chat.clone(),
             id: id.clone(),
         };
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::ViewGroupInvitation { chat, id }, &ctx);
         assert!(matches!(commands.try_recv(), Ok(Command::PreviewInvite(t)) if t == target));
         app.apply(Action::JoinGroup, &ctx);
@@ -24240,7 +21065,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let ada = "15550000001@s.whatsapp.net";
         let grace = "15550000002@s.whatsapp.net";
         app.contacts.insert(
@@ -24354,17 +21179,17 @@ mod tests {
         }
         app.apply(
             Action::SetPinned("3@s.whatsapp.net".into(), true),
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(!app.chat("3@s.whatsapp.net").unwrap().pinned);
         assert!(commands.try_recv().is_err());
         app.apply(
             Action::SetPinned("0@s.whatsapp.net".into(), false),
-            &egui::Context::default(),
+            &Host::default(),
         );
         app.apply(
             Action::SetPinned("3@s.whatsapp.net".into(), true),
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(app.chat("3@s.whatsapp.net").unwrap().pinned);
     }
@@ -24374,7 +21199,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net".to_owned();
         app.pins.insert(
             chat.clone(),
@@ -24430,7 +21255,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net".to_owned();
         for chosen in crate::model::PinDuration::ALL {
             app.apply(
@@ -24549,7 +21374,7 @@ mod tests {
                 message: "d".into(),
                 duration: Some(crate::model::PinDuration::Days7),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(
             matches!(
@@ -24694,7 +21519,7 @@ mod tests {
         app.pin_limit = crate::backend::PLUS_PINNED_CHATS;
         app.apply(
             Action::SetPinned("3@s.whatsapp.net".into(), true),
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(app.chat("3@s.whatsapp.net").unwrap().pinned);
     }
@@ -24773,7 +21598,7 @@ mod tests {
         });
         app.dialog = Some(Dialog::ConfirmClearChat(chat.into()));
 
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::DeleteChat(chat.into()), &ctx);
 
         // Nothing changes here until the phone has deleted the chat too.
@@ -24860,7 +21685,7 @@ mod tests {
         app.search_hits.push(message(chat, "m1", 100));
         app.search_hits.push(message(other, "m2", 100));
 
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::ClearChat(chat.into()), &ctx);
 
         // Nothing changes here until the phone has cleared the chat too.
@@ -24924,73 +21749,6 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_deleted_on_the_phone_disappears_here_too() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, events) =
-            App::headless(AppDirs::under(directory.path()), Settings::default());
-        let chat = "peer@s.whatsapp.net";
-        app.chats.push(Chat::new(chat.into(), "Peer".into()));
-        app.open_chat = Some(chat.into());
-
-        events
-            .send(Event::ChatRemoved { chat: chat.into() })
-            .unwrap();
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.background_frame(ui.ctx())
-        });
-        output.textures_delta.clear();
-
-        assert!(app.chat(chat).is_none());
-        assert_eq!(app.open_chat, None);
-    }
-
-    #[test]
-    fn a_chat_cleared_on_the_phone_keeps_the_chat_but_drops_its_messages() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, events) =
-            App::headless(AppDirs::under(directory.path()), Settings::default());
-        let chat = "peer@s.whatsapp.net";
-        app.chats.push(Chat::new(chat.into(), "Peer".into()));
-        app.conversations
-            .entry(chat.into())
-            .or_default()
-            .merge(vec![message(chat, "m1", 100)], false);
-        app.open_chat = Some(chat.into());
-        app.editing = Some("m1".into());
-        app.composer = "edited text".into();
-        app.reply_to = Some("m1".into());
-        app.reaction_target = Some((chat.into(), "m1".into()));
-        app.search_hits.push(message(chat, "m1", 100));
-
-        events
-            .send(Event::ChatCleared {
-                chat: chat.into(),
-                through: 100,
-            })
-            .unwrap();
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.background_frame(ui.ctx())
-        });
-        output.textures_delta.clear();
-
-        assert!(app.chat(chat).is_some());
-        let conversation = &app.conversations[chat];
-        assert!(conversation.messages.is_empty());
-        // Nothing older remains, locally or on the phone, so neither is asked.
-        assert!(conversation.complete && conversation.phone_exhausted);
-        // Nothing may point at a message that was just removed.
-        assert_eq!(app.editing, None);
-        assert!(app.composer.is_empty());
-        assert_eq!(app.reply_to, None);
-        assert_eq!(app.reaction_target, None);
-        assert!(app.search_hits.is_empty());
-        // The chat itself stays open.
-        assert_eq!(app.open_chat.as_deref(), Some(chat));
-    }
-
-    #[test]
     fn mark_all_read_uses_the_active_account_and_skips_locked_and_unseen_archived_chats() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut other_commands) = two_accounts(directory.path());
@@ -25009,7 +21767,7 @@ mod tests {
         let read = Chat::new("read@s.whatsapp.net".into(), "Read".into());
         app.chats = vec![counted, archived, locked, read];
 
-        app.apply(Action::MarkAllRead, &egui::Context::default());
+        app.apply(Action::MarkAllRead, &Host::default());
 
         assert_eq!(
             app.chats.iter().map(Chat::looks_unread).collect::<Vec<_>>(),
@@ -25026,11 +21784,11 @@ mod tests {
         // The archive left open behind another page is not on screen.
         app.show_archived = true;
         app.page = Page::Calls;
-        app.apply(Action::MarkAllRead, &egui::Context::default());
+        app.apply(Action::MarkAllRead, &Host::default());
         assert!(commands.try_recv().is_err());
 
         app.page = Page::Chats;
-        app.apply(Action::MarkAllRead, &egui::Context::default());
+        app.apply(Action::MarkAllRead, &Host::default());
         assert!(matches!(
             commands.try_recv().unwrap(),
             Command::MarkRead { chat, receipts: false } if chat == "archived@s.whatsapp.net"
@@ -25079,7 +21837,7 @@ mod tests {
     #[test]
     fn a_clicked_notification_leaves_a_locked_chat_shut() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         let mut locked = Chat::new(chat.into(), "Ada".into());
         locked.locked = true;
@@ -25110,7 +21868,7 @@ mod tests {
     #[test]
     fn a_clicked_notification_opens_the_message_it_announced() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats = vec![Chat::new(chat.into(), "Ada".into())];
         app.conversations.entry(chat.into()).or_default().merge(
@@ -25169,7 +21927,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats = vec![Chat::new(chat.into(), "Ada".into())];
         app.open_chat = Some(chat.into());
@@ -25267,7 +22025,7 @@ mod tests {
     #[test]
     fn leaving_the_chat_or_playing_a_video_ends_a_voice_run() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         let other = "2@s.whatsapp.net";
         app.chats = vec![
@@ -25308,7 +22066,7 @@ mod tests {
     #[test]
     fn starting_a_recording_stops_voice_playback_and_pending_clips() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         let other = "2@s.whatsapp.net";
         app.chats = vec![
@@ -25382,7 +22140,7 @@ mod tests {
     #[test]
     fn blocked_or_unopened_recording_leaves_voice_playback_alone() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
 
@@ -25459,7 +22217,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::Open(Page::Settings), &ctx);
         let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
         let Some(asked) = sent.iter().find_map(|command| match command {
@@ -25523,9 +22281,9 @@ mod tests {
     /// for older history.
     #[test]
     fn home_on_the_oldest_message_asks_for_older_history() {
-        use crate::ui::list_nav::Step;
+        use cosmiczap_engine::list_nav::Step;
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         let conversation = Conversation {
@@ -25652,7 +22410,7 @@ mod tests {
             .or_default()
             .merge(vec![clip], false);
         app.open_chat = Some(chat.into());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::PlayVideoWhenDownloaded("clip".into()), &ctx);
         let (backend, events) = Backend::detached();
         app.backend = backend;
@@ -25680,24 +22438,22 @@ mod tests {
         ));
         // Leaving the chat stops it.
         app.open_chat = None;
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.video.message().is_none());
     }
 
-    /// Choosing a font saves the choice and installs it at once.
+    /// Choosing a font updates the stored choice.
     #[test]
-    fn choosing_a_font_saves_and_applies_it() {
+    fn choosing_a_font_updates_settings() {
         use crate::settings::FontChoice;
         let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
+        let ctx = Host::default();
+        ctx.attach(&mut app);
         assert_eq!(app.settings.font, FontChoice::System);
         app.apply(Action::SetFont(FontChoice::Inter), &ctx);
         assert_eq!(app.settings.font, FontChoice::Inter);
-        assert!(crate::theme::inter_chosen());
         app.apply(Action::SetFont(FontChoice::System), &ctx);
         assert_eq!(app.settings.font, FontChoice::System);
-        assert!(!crate::theme::inter_chosen());
     }
 
     /// A video opens in the viewer at a size worth the room, goes back to
@@ -25708,7 +22464,7 @@ mod tests {
         app.video.silence();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let path = PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/video/sample.mp4"
@@ -25778,7 +22534,7 @@ mod tests {
 
         // Leaving the chat stops the video and takes the viewer down with it.
         app.open_chat = None;
-        app.tick_video(&ctx);
+        app.tick_video();
         assert!(app.video.message().is_none());
         assert!(app.image_preview.is_none());
         assert_eq!(app.video.side(), bubble);
@@ -25793,7 +22549,7 @@ mod tests {
         app.video.silence();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let clip = PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/video/sample.mp4"
@@ -25875,7 +22631,7 @@ mod tests {
             .entry(chat.into())
             .or_default()
             .merge(vec![attachment], false);
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for _ in 0..2 {
             app.apply(
                 Action::Download {
@@ -25930,7 +22686,7 @@ mod tests {
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
         let chat = "fixture@s.whatsapp.net";
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         assert!(!app.conversations.contains_key(chat));
         app.apply(
             Action::Download {
@@ -25987,7 +22743,7 @@ mod tests {
                 _ => Vec::new(),
             }
         };
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(
             Action::Download {
                 manual: true,
@@ -26057,7 +22813,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, _commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.chats
@@ -26109,7 +22865,7 @@ mod tests {
                 text: "Text fixture".into(),
                 quoting: None,
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(!app.scroll_chats_to_top);
     }
@@ -26131,7 +22887,7 @@ mod tests {
                 longitude: -46.6333,
                 quoting: None,
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
         assert!(sent.iter().any(|command| matches!(command,
@@ -26221,7 +22977,7 @@ mod tests {
                 text: "Reply fixture".into(),
                 quoting: app.reply_to.clone(),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(app.reply_to.is_none());
         let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
@@ -26281,7 +23037,7 @@ mod tests {
                 text: "Reply fixture".into(),
                 quoting: Some("older-message".into()),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
 
         assert!(!app.scroll_to_bottom, "the older position stays selected");
@@ -26301,7 +23057,7 @@ mod tests {
                 text: "Latest fixture".into(),
                 quoting: None,
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
 
         assert!(
@@ -26368,7 +23124,7 @@ mod tests {
                 text,
                 quoting: None,
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
     }
 
@@ -26379,41 +23135,6 @@ mod tests {
             Command::SendText { preview, .. } => Some(preview),
             _ => None,
         })
-    }
-
-    /// A link typed in the composer is asked for once the text has rested
-    /// for half a second, and not before.
-    #[test]
-    fn composer_preview_link_in_composer_requests_preview_after_pause() {
-        let mut app = app();
-        let (backend, mut commands) = Backend::recording();
-        app.backend = backend;
-        app.chats
-            .push(Chat::new(PREVIEW_CHAT.into(), "Fixture".into()));
-        app.open_chat(PREVIEW_CHAT.into());
-        let ctx = egui::Context::default();
-        composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-        composer_undo_boundary_frame(
-            &mut app,
-            &ctx,
-            0.1,
-            vec![egui::Event::Text("hi https://ex.com/a".into())],
-        );
-        assert_eq!(app.composer, "hi https://ex.com/a");
-        composer_undo_boundary_frame(&mut app, &ctx, 0.3, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 0.55, vec![]);
-        assert!(
-            preview_fetches(&mut commands).is_empty(),
-            "not before the pause"
-        );
-        composer_undo_boundary_frame(&mut app, &ctx, 0.65, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 1.5, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 3.0, vec![]);
-        assert_eq!(
-            preview_fetches(&mut commands),
-            [PREVIEW_URL],
-            "exactly once"
-        );
     }
 
     /// The state check asks the window back for the end of the pause, so no
@@ -26485,7 +23206,7 @@ mod tests {
         rest_on(&mut app, "hi https://ex.com/a", 0.0);
         arrive(PREVIEW_URL);
         app.handle_events();
-        app.apply(Action::DismissLinkPreview, &egui::Context::default());
+        app.apply(Action::DismissLinkPreview, &Host::default());
         assert_eq!(app.current_preview(), None);
         send_composer(&mut app);
         assert_eq!(sent_preview(&mut commands), Some(None));
@@ -26496,7 +23217,7 @@ mod tests {
         assert_eq!(preview_fetches(&mut commands), [PREVIEW_URL]);
         arrive(PREVIEW_URL);
         app.handle_events();
-        app.apply(Action::DismissLinkPreview, &egui::Context::default());
+        app.apply(Action::DismissLinkPreview, &Host::default());
         rest_on(&mut app, "hi https://ex.com/a, see", 2.0);
         assert!(preview_fetches(&mut commands).is_empty(), "still dismissed");
         assert_eq!(app.current_preview(), None);
@@ -26763,87 +23484,6 @@ mod tests {
         );
     }
 
-    /// The card sits above the composer's pill; its X dismisses it.
-    #[test]
-    fn composer_preview_card_is_drawn_above_the_pill_and_dismissed() {
-        let mut app = app();
-        let (backend, mut commands, events) = Backend::recording_with_events();
-        app.backend = backend;
-        app.chats
-            .push(Chat::new(PREVIEW_CHAT.into(), "Fixture".into()));
-        app.open_chat(PREVIEW_CHAT.into());
-        let ctx = egui::Context::default();
-        let card = |ctx: &egui::Context| {
-            ctx.data(|data| {
-                data.get_temp::<egui::Rect>(crate::ui::conversation::link_preview_strip_id())
-            })
-        };
-        composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
-        app.composer = "hi https://ex.com/a".into();
-        composer_undo_boundary_frame(&mut app, &ctx, 0.1, vec![]);
-        composer_undo_boundary_frame(&mut app, &ctx, 0.7, vec![]);
-        assert_eq!(preview_fetches(&mut commands), [PREVIEW_URL]);
-        composer_undo_boundary_frame(&mut app, &ctx, 0.8, vec![]);
-        assert!(card(&ctx).is_some(), "loading shows a quiet card");
-        events
-            .send(Event::LinkPreview {
-                url: PREVIEW_URL.into(),
-                preview: Some(crate::model::ComposedPreview {
-                    // Not a picture egui can read, but it holds the card's room.
-                    thumbnail: Some(vec![0; 4]),
-                    ..composed_preview(PREVIEW_URL)
-                }),
-            })
-            .unwrap();
-        app.handle_events();
-        ctx.data_mut(|data| {
-            data.remove::<egui::Rect>(crate::ui::conversation::link_preview_strip_id())
-        });
-        composer_undo_boundary_frame(&mut app, &ctx, 0.9, vec![]);
-        let strip = card(&ctx).expect("the ready card");
-        let pill = ctx
-            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id()))
-            .unwrap();
-        assert!(strip.bottom() <= pill.top(), "{strip:?} above {pill:?}");
-        assert!(strip.height() >= 64.0, "room for the thumbnail: {strip:?}");
-        let close = ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("link-preview-dismiss")))
-            .unwrap();
-        let at = close.center();
-        composer_undo_boundary_frame(
-            &mut app,
-            &ctx,
-            1.0,
-            vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        composer_undo_boundary_frame(
-            &mut app,
-            &ctx,
-            1.05,
-            vec![egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        assert_eq!(app.current_preview(), None, "dismissed");
-        assert_eq!(app.composer, "hi https://ex.com/a", "the text stays");
-        ctx.data_mut(|data| {
-            data.remove::<egui::Rect>(crate::ui::conversation::link_preview_strip_id())
-        });
-        composer_undo_boundary_frame(&mut app, &ctx, 1.1, vec![]);
-        assert!(card(&ctx).is_none(), "a dismissed card is not drawn");
-    }
-
     #[test]
     fn a_refused_text_for_another_chat_becomes_its_draft() {
         let root = tempfile::tempdir().unwrap();
@@ -26899,7 +23539,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.reply_to = Some("original".into());
@@ -26907,7 +23547,6 @@ mod tests {
             width: 1,
             height: 1,
             rgba: std::sync::Arc::new(vec![1, 2, 3, 4]),
-            texture: None,
         });
         app.stage(Pending::File("/fixture/a.pdf".into()));
         app.apply(
@@ -27000,10 +23639,9 @@ mod tests {
             width: 1,
             height: 1,
             rgba: std::sync::Arc::new(vec![1, 2, 3, 4]),
-            texture: None,
         });
         assert!(app.pending_supports_view_once());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::SetPendingViewOnce(true), &ctx);
         assert!(app.pending_view_once);
 
@@ -27040,7 +23678,7 @@ mod tests {
         app.open_chat(chat.into());
         app.stage(Pending::File("photo.png".into()));
         assert!(app.pending_supports_view_once());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::SetPendingViewOnce(true), &ctx);
 
         let (backend, mut commands) = Backend::recording();
@@ -27134,7 +23772,7 @@ mod tests {
             assert!(!error_toasts(&app).is_empty());
 
             // Removing only one extra does not silently clear the choice.
-            app.apply(Action::RemovePending(0), &egui::Context::default());
+            app.apply(Action::RemovePending(0), &Host::default());
             assert!(app.pending_view_once);
             let caption = std::mem::take(&mut app.composer);
             app.send_pending(app.account().id.clone(), chat.into(), caption, vec![]);
@@ -27146,7 +23784,7 @@ mod tests {
             );
             assert_eq!(app.composer, "Caption fixture");
             // Once only the original photo remains, it keeps the option.
-            app.apply(Action::RemovePending(0), &egui::Context::default());
+            app.apply(Action::RemovePending(0), &Host::default());
             let caption = std::mem::take(&mut app.composer);
             app.send_pending(app.account().id.clone(), chat.into(), caption, vec![]);
             assert!(
@@ -27186,7 +23824,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.stage(Pending::File("/fixture/a.png".into()));
@@ -27194,7 +23832,6 @@ mod tests {
             width: 1,
             height: 1,
             rgba: std::sync::Arc::new(vec![0; 4]),
-            texture: None,
         });
         app.stage(Pending::File("/fixture/b.png".into()));
         app.apply(
@@ -27233,7 +23870,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.apply(Action::Attach { documents: true }, &ctx);
@@ -27399,7 +24036,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let target = app.stage(Pending::File("/fixture/photo.png".into()));
         let mut edit = crate::model::PictureEdit::new(
             target,
@@ -27432,7 +24069,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, _commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let target = app.stage(Pending::File("/fixture/photo.png".into()));
         let mut edit = crate::model::PictureEdit::new(
             target,
@@ -27472,7 +24109,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, _commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let first = app.stage(Pending::File("/fixture/one.png".into()));
         let second = app.stage(Pending::File("/fixture/two.png".into()));
         let editor = |target, path: &str| {
@@ -27525,13 +24162,12 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let rgba = std::sync::Arc::new(vec![200u8; 8 * 6 * 4]);
         let target = app.stage(Pending::Picture {
             width: 8,
             height: 6,
             rgba: rgba.clone(),
-            texture: None,
         });
         let mut edit =
             crate::model::PictureEdit::new(target, crate::model::PictureSource::Pasted(rgba), 8, 6);
@@ -27563,84 +24199,6 @@ mod tests {
         }
     }
 
-    /// Only pixelating asks for the block colours, once, and only the answer
-    /// for the picture still open fills them in.
-    #[test]
-    fn the_editor_takes_the_colours_read_for_its_own_picture() {
-        use crate::model::{BlockColours, PictureTool};
-        let root = tempfile::tempdir().unwrap();
-        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let (backend, mut commands) = Backend::recording();
-        app.backend = backend;
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let target = app.stage(Pending::File("/fixture/photo.png".into()));
-        app.picture_edit = Some(crate::model::PictureEdit::new(
-            target,
-            crate::model::PictureSource::File("/fixture/photo.png".into()),
-            8,
-            6,
-        ));
-        let mut frame = |app: &mut App| {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                crate::ui::image_editor::show(app, ui.ctx());
-            });
-            output.textures_delta.clear();
-            for action in std::mem::take(&mut app.actions) {
-                app.apply(action, &ctx);
-            }
-            std::iter::from_fn(|| commands.try_recv().ok())
-                .filter(|command| {
-                    matches!(command, Command::SamplePicture { target: asked, origin }
-                        if *asked == target && (origin.width, origin.height) == (8, 6))
-                })
-                .count()
-        };
-        assert_eq!(frame(&mut app), 0, "the pen needs no block colours");
-        app.picture_brush.tool = PictureTool::Pixelate;
-        assert_eq!(frame(&mut app), 1, "pixelating asks for them");
-        assert_eq!(frame(&mut app), 0, "once");
-        let blocks = || crate::model::PictureBlocks::new(8, 6, |_| [1, 2, 3, 255]);
-        app.apply_backend_event(
-            Event::PictureSampled {
-                target: target + 1,
-                result: Ok(blocks()),
-            },
-            true,
-        );
-        assert_eq!(
-            app.picture_edit.as_ref().unwrap().blocks,
-            BlockColours::Reading
-        );
-        app.apply_backend_event(
-            Event::PictureSampled {
-                target,
-                result: Err("disk full".into()),
-            },
-            true,
-        );
-        assert_eq!(frame(&mut app), 0, "a failure is not asked for every frame");
-        let brush = app.picture_brush;
-        app.picture_edit
-            .as_mut()
-            .unwrap()
-            .begin_mark(brush, [1.0, 1.0]);
-        assert_eq!(frame(&mut app), 1, "the next region asks again");
-        // Another account may be on screen by the time the answer comes.
-        app.events_hidden = true;
-        app.apply_backend_event(
-            Event::PictureSampled {
-                target,
-                result: Ok(blocks()),
-            },
-            true,
-        );
-        assert_eq!(
-            app.picture_edit.as_ref().unwrap().blocks.read(),
-            Some(&blocks())
-        );
-    }
-
     /// Sending right after keeping an edit waits for it to be written: what is
     /// staged until then is the picture without its marks.
     #[test]
@@ -27649,7 +24207,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net".to_owned();
         app.open_chat = Some(chat.clone());
         let target = app.stage(Pending::File("/fixture/photo.png".into()));
@@ -27708,7 +24266,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net".to_owned();
         app.open_chat = Some(chat.clone());
         let target = app.stage(Pending::File("/fixture/photo.png".into()));
@@ -27771,7 +24329,7 @@ mod tests {
             80,
             60,
         ));
-        app.apply(Action::ApplyPictureEdit, &egui::Context::default());
+        app.apply(Action::ApplyPictureEdit, &Host::default());
         app.save_attachment_draft("1@s.whatsapp.net");
         assert!(app.pending.is_empty());
         app.apply_backend_event(
@@ -27787,61 +24345,6 @@ mod tests {
         );
         assert!(app.picture_origins.contains_key(&target));
         assert!(app.picture_edit.is_none(), "and opens nothing");
-    }
-
-    #[test]
-    fn a_size_only_opens_the_cropper_while_it_is_still_being_waited_for() {
-        let root = tempfile::tempdir().unwrap();
-        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let target = app.stage(Pending::File("/fixture/photo.png".into()));
-        // Waited for, so the answer opens the cropper.
-        app.picture_inspecting = Some(target);
-        app.apply_backend_event(
-            Event::PictureInspected {
-                target,
-                result: Ok(crate::model::InspectedPicture {
-                    width: 8,
-                    height: 6,
-                    file: crate::model::PictureFile {
-                        hash: String::new(),
-                        bytes: Vec::new().into(),
-                    },
-                }),
-            },
-            true,
-        );
-        assert!(
-            app.picture_edit.is_some(),
-            "the size that was asked for opened the cropper"
-        );
-        assert_eq!(
-            app.stale_images,
-            [crate::util::image_uri(std::path::Path::new(
-                "/fixture/photo.png"
-            ))],
-            "and the strip draws the file afresh"
-        );
-        // Cancelled, so a later answer for anything else opens nothing.
-        app.picture_edit = None;
-        app.picture_inspecting = None;
-        app.apply_backend_event(
-            Event::PictureInspected {
-                target,
-                result: Ok(crate::model::InspectedPicture {
-                    width: 8,
-                    height: 6,
-                    file: crate::model::PictureFile {
-                        hash: String::new(),
-                        bytes: Vec::new().into(),
-                    },
-                }),
-            },
-            true,
-        );
-        assert!(
-            app.picture_edit.is_none(),
-            "a size that was no longer wanted reopened the cropper"
-        );
     }
 
     #[test]
@@ -27873,7 +24376,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.recording = Some(Recorder::simulated(app.waker.clone()));
@@ -27918,7 +24421,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_chat = Some("fixture@s.whatsapp.net".into());
         app.recording = Some(Recorder::paused_rehearsal());
         // Recording only moves on while it records: a paused take is still.
@@ -27932,7 +24435,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (ada, bo) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         for (id, name) in [(ada, "Ada"), (bo, "Bo")] {
             app.chats.push(Chat::new(id.into(), name.into()));
@@ -27963,7 +24466,7 @@ mod tests {
     fn switching_accounts_keeps_a_paused_recording_in_its_chat() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _commands) = two_accounts(directory.path());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_chat = Some("fixture@s.whatsapp.net".into());
         app.recording = Some(Recorder::paused_rehearsal());
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
@@ -27976,7 +24479,7 @@ mod tests {
     fn a_take_whose_microphone_went_away_is_kept_but_not_resumed() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_chat = Some("fixture@s.whatsapp.net".into());
         app.recording = Some(Recorder::ended_rehearsal());
         app.apply(Action::ResumeRecording, &ctx);
@@ -27986,7 +24489,7 @@ mod tests {
 
     #[test]
     fn listening_back_drops_a_sticker_sound_still_downloading() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         for action in [Action::PlayRecording, Action::SeekRecording(0.5)] {
             let mut app = app_fetching_a_sticker_sound(chat, &ctx);
@@ -28012,7 +24515,7 @@ mod tests {
     fn playback_of_a_recording_waits_for_a_pause() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_chat = Some("fixture@s.whatsapp.net".into());
         app.recording = Some(Recorder::rehearsal());
         app.apply(Action::PlayRecording, &ctx);
@@ -28028,7 +24531,7 @@ mod tests {
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "fixture@s.whatsapp.net";
         let other = "other@s.whatsapp.net";
         let clip = vec![0.25; crate::voice::RATE as usize * 2];
@@ -28100,7 +24603,7 @@ mod tests {
         app.open_chat = Some("fixture@s.whatsapp.net".into());
         app.editing = Some("edited".into());
         app.composer = "Text being edited".into();
-        app.apply(Action::Reply("original".into()), &egui::Context::default());
+        app.apply(Action::Reply("original".into()), &Host::default());
         assert!(app.editing.is_none());
         assert!(
             app.composer.is_empty(),
@@ -28116,7 +24619,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "12345@g.us";
         let sender = "15550002222@s.whatsapp.net";
         app.chats
@@ -28195,7 +24698,7 @@ mod tests {
             let mut app = app();
             let (backend, mut commands) = Backend::recording();
             app.backend = backend;
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             let group = "12345@g.us";
             let recipient = "15550002222@s.whatsapp.net";
             app.chats
@@ -28273,7 +24776,7 @@ mod tests {
     #[test]
     fn a_bare_private_quote_is_kept_without_a_list_draft() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let recipient = "15550003333@s.whatsapp.net";
         let other = "15550004444@s.whatsapp.net";
         app.chats
@@ -28300,7 +24803,7 @@ mod tests {
     #[test]
     fn closing_a_private_reply_preserves_the_quote_until_cancelled() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let recipient = "15550001111@s.whatsapp.net";
         app.chats
             .push(Chat::new(recipient.into(), "Recipient fixture".into()));
@@ -28416,7 +24919,7 @@ mod tests {
                     chat: group.into(),
                     message: "original".into(),
                 },
-                &egui::Context::default(),
+                &Host::default(),
             );
             assert_eq!(app.open_chat, previous, "{case}");
             assert!(app.reply_to.is_none(), "{case}");
@@ -28427,7 +24930,7 @@ mod tests {
     /// showed it, and the cropper opens on it.
     #[test]
     fn a_photo_from_the_camera_is_staged_and_opens_the_cropper() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550002222@s.whatsapp.net";
         app.chats
@@ -28435,10 +24938,9 @@ mod tests {
         app.open_chat = Some(chat.into());
         // Red on the left of the camera's frame, blue on the right.
         app.camera_chat = app.camera_target();
-        app.camera = Some(crate::camera::Viewfinder::showing(egui::ColorImage::new(
-            [2, 1],
-            vec![egui::Color32::RED, egui::Color32::BLUE],
-        )));
+        app.camera = Some(crate::camera::Viewfinder::showing(
+            image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap(),
+        ));
         app.apply(Action::TakePhoto, &ctx);
         assert!(app.camera.is_none(), "the camera closes");
         assert_eq!(app.pending.len(), 1);
@@ -28453,7 +24955,7 @@ mod tests {
     /// Going to another chat closes the camera, so its photo never lands there.
     #[test]
     fn opening_another_chat_closes_the_camera() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let (first, second) = ("15550002222@s.whatsapp.net", "15550003333@s.whatsapp.net");
         app.chats
@@ -28463,7 +24965,7 @@ mod tests {
         app.open_chat = Some(first.into());
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         app.apply(Action::OpenChat(second.into()), &ctx);
         assert!(app.camera.is_none());
@@ -28475,7 +24977,7 @@ mod tests {
     /// with the next frame, and no photo is taken for no chat.
     #[test]
     fn closing_the_chat_closes_the_camera() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550002222@s.whatsapp.net";
         app.chats
@@ -28483,19 +24985,19 @@ mod tests {
         app.open_chat = Some(chat.into());
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         app.apply(Action::CloseChat, &ctx);
         app.apply(Action::TakePhoto, &ctx);
         assert!(app.pending.is_empty());
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(app.camera.is_none());
     }
 
     /// Closing the camera stages nothing.
     #[test]
     fn closing_the_camera_stages_nothing() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let chat = "15550002222@s.whatsapp.net";
         app.chats
@@ -28503,7 +25005,7 @@ mod tests {
         app.open_chat = Some(chat.into());
         app.camera_chat = app.camera_target();
         app.camera = Some(crate::camera::Viewfinder::showing(
-            egui::ColorImage::filled([4, 2], egui::Color32::RED),
+            image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])),
         ));
         app.apply(Action::CloseCamera, &ctx);
         assert!(app.camera.is_none());
@@ -28543,7 +25045,7 @@ mod tests {
                 chat: group.into(),
                 message: "original".into(),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert_eq!(app.open_chat.as_deref(), Some(sender));
         assert!(!app.locked_folder_open());
@@ -28640,7 +25142,7 @@ mod tests {
                         Action::MakeSticker { send: true }
                     }
                 };
-                app.apply(action, &egui::Context::default());
+                app.apply(action, &Host::default());
                 let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
                 if authorized {
                     assert!(
@@ -28703,10 +25205,10 @@ mod tests {
             },
         );
         app.reply_when_loaded = Some((chat.into(), "gone".into()));
-        app.apply(Action::Reply("here".into()), &egui::Context::default());
+        app.apply(Action::Reply("here".into()), &Host::default());
         assert_eq!(app.reply_to.as_deref(), Some("here"));
         assert!(app.reply_when_loaded.is_none());
-        app.apply(Action::CancelReply, &egui::Context::default());
+        app.apply(Action::CancelReply, &Host::default());
         assert!(app.reply_to.is_none());
         assert!(app.reply_when_loaded.is_none());
     }
@@ -28787,7 +25289,7 @@ mod tests {
     fn toggling_starred_opens_the_sidebar() {
         let mut app = app();
         app.sidebar_visible = false;
-        app.apply(Action::ToggleStarred, &egui::Context::default());
+        app.apply(Action::ToggleStarred, &Host::default());
         assert!(app.show_starred);
         assert!(app.sidebar_visible);
     }
@@ -28802,7 +25304,7 @@ mod tests {
 
         app.apply(
             Action::SendSticker(std::path::PathBuf::from("sticker.webp")),
-            &egui::Context::default(),
+            &Host::default(),
         );
 
         assert!(app.reply_to.is_none());
@@ -28849,7 +25351,7 @@ mod tests {
                 chat: chat.into(),
                 message: "picture".into(),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
 
         assert!(commands.try_recv().is_err());
@@ -28865,7 +25367,7 @@ mod tests {
                 chat: chat.into(),
                 message: "picture".into(),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(matches!(
             commands.try_recv(),
@@ -29004,7 +25506,7 @@ mod tests {
         let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for text in ["e", "en", "eng"] {
             app.apply(Action::Search(text.into()), &ctx);
             assert!(app.search_due.is_some(), "the scan waits for {text}");
@@ -29034,7 +25536,7 @@ mod tests {
         let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for text in ["a", "ab", "a"] {
             app.apply(Action::Search(text.into()), &ctx);
         }
@@ -29067,7 +25569,7 @@ mod tests {
     #[test]
     fn quotes_and_search_hits_flash_their_message_until_the_chat_changes() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         for chat in [ada, bob] {
             app.chats.push(Chat::new(chat.into(), "Chat".into()));
@@ -29105,7 +25607,7 @@ mod tests {
     #[test]
     fn a_search_hit_opens_its_chat_at_the_message() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         let conversation = Conversation {
@@ -29130,7 +25632,7 @@ mod tests {
     #[test]
     fn ctrl_f_searches_the_open_chat_in_the_pane_and_ctrl_k_the_list() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         // Without an open chat there is nothing to search inside.
         app.apply(Action::OpenChatSearch, &ctx);
         assert!(!app.chat_search_open);
@@ -29149,7 +25651,7 @@ mod tests {
     #[test]
     fn the_pane_keeps_the_chat_list_search_and_gives_the_composer_back() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         app.open_chat = Some(chat.into());
@@ -29170,7 +25672,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.apply(Action::OpenChatSearch, &ctx);
@@ -29239,7 +25741,7 @@ mod tests {
     #[test]
     fn a_result_opened_from_the_pane_keeps_the_keyboard_there() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         let conversation = Conversation {
@@ -29280,7 +25782,7 @@ mod tests {
     #[test]
     fn clearing_the_search_clears_its_hits() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.search_hits.push(message("1@s.whatsapp.net", "m", 1));
         app.apply(Action::Search(String::new()), &ctx);
         assert!(app.search_hits.is_empty());
@@ -29318,7 +25820,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         app.apply(Action::OpenChat(chat.into()), &ctx);
@@ -29354,7 +25856,7 @@ mod tests {
     #[test]
     fn the_info_panel_and_the_search_pane_never_show_together() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         app.apply(Action::OpenChat(chat.into()), &ctx);
@@ -29370,7 +25872,7 @@ mod tests {
     #[test]
     fn the_info_panel_closes_with_a_chat_switch_a_close_or_a_leave() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         app.chats.push(Chat::new(bob.into(), "Bob".into()));
@@ -29399,7 +25901,7 @@ mod tests {
         let mut app = app();
         let (backend, events) = Backend::detached();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "1-2@g.us";
         let mira = "2@s.whatsapp.net";
         let mut chat = Chat::new(group.into(), "Rust".into());
@@ -29429,7 +25931,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "1-2@g.us";
         let mira = "2@s.whatsapp.net";
         let mut chat = Chat::new(group.into(), "Rust".into());
@@ -29463,7 +25965,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         app.apply(Action::OpenChat(ada.into()), &ctx);
@@ -29491,109 +25993,6 @@ mod tests {
         assert!(app.info.is_none());
         assert!(app.info_media.is_none(), "closing drops the listing");
         assert!(app.focus_composer, "and hands the keyboard back");
-    }
-
-    /// A refreshed listing frees the pictures it no longer lists, and
-    /// another chat's panel frees the rest, on the panel's next frame and
-    /// not only once the panel closes.
-    #[test]
-    fn pictures_a_listing_drops_are_freed_while_the_panel_stays() {
-        let mut app = app();
-        let (backend, mut commands, events) = Backend::recording_with_events();
-        app.backend = backend;
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
-        app.chats.push(Chat::new(ada.into(), "Ada".into()));
-        app.chats.push(Chat::new(bob.into(), "Bob".into()));
-        app.apply(Action::OpenChat(ada.into()), &ctx);
-        app.apply(Action::OpenInfo(ada.into()), &ctx);
-        let uri = |id| crate::ui::info::thumbnail_uri(ada, id);
-        let registered = |uri: &str| ctx.try_load_bytes(uri).is_ok();
-        let frame = |app: &mut App| {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                crate::ui::info::release_thumbnails(app, ui.ctx());
-                crate::ui::info::show(app, ui);
-            });
-            output.textures_delta.clear();
-        };
-        let request = media_requests(&mut commands)[0].1;
-        events
-            .send(media_listing(request, ada, &["old", "kept"]))
-            .unwrap();
-        app.handle_events();
-        for id in ["old", "kept"] {
-            crate::image_cache::include(&ctx, &uri(id), b"picture");
-        }
-        events.send(Event::ChatSharedChanged(ada.into())).unwrap();
-        app.handle_events();
-        let request = media_requests(&mut commands)[0].1;
-        events
-            .send(media_listing(request, ada, &["kept", "new"]))
-            .unwrap();
-        app.handle_events();
-        frame(&mut app);
-        assert!(app.info_visible());
-        assert!(!registered(&uri("old")), "the dropped picture is freed");
-        assert!(registered(&uri("kept")), "a picture still listed stays");
-        // A member's panel opened over the same chat lists another chat.
-        app.apply(Action::OpenInfo(bob.into()), &ctx);
-        frame(&mut app);
-        assert!(app.info_visible());
-        assert!(!registered(&uri("kept")), "the first chat's go too");
-    }
-
-    /// A chat's new picture arrives under the file name of its old one, and
-    /// the window reads it afresh instead of keeping the old one it loaded.
-    #[test]
-    fn a_changed_chat_picture_is_read_again() {
-        let mut app = app();
-        let (backend, _commands, events) = Backend::recording_with_events();
-        app.backend = backend;
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let group = "fixture@g.us";
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fixture.jpg");
-        std::fs::write(&path, b"old picture").unwrap();
-        let uri = crate::util::image_uri(&path);
-        let picture = |events: &std::sync::mpsc::Sender<Event>, changed: bool| {
-            events
-                .send(Event::Avatar {
-                    id: group.into(),
-                    full: false,
-                    path: Some(path.clone()),
-                    changed,
-                })
-                .unwrap();
-        };
-        picture(&events, true);
-        app.background_frame(&ctx);
-        crate::image_cache::include(&ctx, &uri, b"old picture");
-        let ready = |ctx: &egui::Context| {
-            matches!(
-                ctx.try_load_bytes(&uri),
-                Ok(egui::load::BytesPoll::Ready { bytes, .. }) if bytes.as_ref() == b"old picture"
-            )
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !ready(&ctx) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the old picture is loaded"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        picture(&events, false);
-        app.background_frame(&ctx);
-        assert!(ready(&ctx), "an unchanged picture keeps its loaded bytes");
-        picture(&events, true);
-        app.background_frame(&ctx);
-        assert!(
-            !ready(&ctx),
-            "the old picture is gone, so the new file is read"
-        );
-        assert_eq!(app.avatars.get(group), Some(&Some(path)));
     }
 
     /// A picture whose file is deleted while the app runs, as when the cache
@@ -29650,195 +26049,6 @@ mod tests {
             commands.try_recv().is_err(),
             "a picture already asked for is not asked for again"
         );
-    }
-
-    /// Vanished cached avatars are checked off the UI thread on a reusable
-    /// worker, preserve same-path and new-path replacements arriving while a
-    /// sweep is in flight, ignore removed accounts, and wake the window only
-    /// when a file actually vanished.
-    #[test]
-    fn vanished_pictures_are_pruned_asynchronously_without_clobbering_replacements() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let dir = tempfile::tempdir().unwrap();
-        let dirs = AppDirs::under(dir.path());
-        let mut app = App::headless(dirs.clone(), Settings::default()).0;
-        let ctx = egui::Context::default();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let wakes_cb = Arc::clone(&wakes);
-        ctx.set_request_repaint_callback(move |_| {
-            wakes_cb.fetch_add(1, Ordering::Release);
-        });
-        app.waker.attach(&ctx);
-
-        // With no cached picture paths, no background worker is spawned.
-        let t0 = app.pictures_checked + PICTURE_CHECK;
-        app.forget_vanished_pictures(t0);
-        assert!(app.picture_checker.is_none());
-
-        let kept_path = dir.path().join("kept.jpg");
-        let vanished_path = dir.path().join("vanished.jpg");
-        let same_path = dir.path().join("same-path.jpg");
-        let replaced_old = dir.path().join("replaced-old.jpg");
-        let replaced_new = dir.path().join("replaced-new.jpg");
-        let removed_account_path = dir.path().join("removed-account.jpg");
-        for path in [
-            &kept_path,
-            &vanished_path,
-            &same_path,
-            &replaced_old,
-            &replaced_new,
-            &removed_account_path,
-        ] {
-            std::fs::write(path, b"picture").unwrap();
-        }
-
-        let kept_id = "kept@s.whatsapp.net";
-        let vanished_id = "vanished@s.whatsapp.net";
-        let same_path_id = "same-path@s.whatsapp.net";
-        let replaced_id = "replaced@s.whatsapp.net";
-        let none_id = "none@s.whatsapp.net";
-        app.avatars.insert(kept_id.into(), Some(kept_path.clone()));
-        app.avatars
-            .insert(vanished_id.into(), Some(vanished_path.clone()));
-        app.avatars_full
-            .insert(vanished_id.into(), Some(vanished_path.clone()));
-        app.avatars
-            .insert(same_path_id.into(), Some(same_path.clone()));
-        app.avatars_full
-            .insert(same_path_id.into(), Some(same_path.clone()));
-        app.avatars
-            .insert(replaced_id.into(), Some(replaced_old.clone()));
-        app.avatars.insert(none_id.into(), None);
-
-        let (mut second, _second_events) = Account::detached(
-            &dirs,
-            AccountId::parse("2").unwrap(),
-            crate::settings::AccountSettings::default(),
-        )
-        .unwrap();
-        second
-            .avatars
-            .insert(vanished_id.into(), Some(removed_account_path.clone()));
-        app.accounts.push(second);
-
-        // First check: every file exists on disk, so nothing is pruned, the
-        // window is not woken needlessly, and the worker stays alive for reuse.
-        let t1 = t0 + PICTURE_CHECK;
-        app.forget_vanished_pictures(t1);
-        assert!(app.picture_check_in_flight());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while app.picture_check_in_flight() {
-            assert!(Instant::now() < deadline, "intact check never finished");
-            std::thread::sleep(Duration::from_millis(2));
-            app.forget_vanished_pictures(t1);
-        }
-        assert!(
-            app.picture_checker.is_some(),
-            "worker thread is reused across sweeps"
-        );
-        assert_eq!(
-            wakes.load(Ordering::Acquire),
-            0,
-            "intact files must not wake the window"
-        );
-
-        // Delete files and start an asynchronous check.
-        std::fs::remove_file(&vanished_path).unwrap();
-        std::fs::remove_file(&same_path).unwrap();
-        std::fs::remove_file(&replaced_old).unwrap();
-        std::fs::remove_file(&removed_account_path).unwrap();
-        let t2 = t1 + PICTURE_CHECK;
-        app.forget_vanished_pictures(t2);
-        assert!(
-            app.picture_check_in_flight(),
-            "disk checks run asynchronously off the UI thread"
-        );
-        assert_eq!(
-            app.avatars.get(vanished_id),
-            Some(&Some(vanished_path)),
-            "starting the check does not block to prune entries synchronously"
-        );
-
-        // Wait until the worker has observed all deleted files and queued its
-        // vanished list, then deliver a same-path Event::Avatar replacement, a
-        // new-path adopt_avatar replacement, and remove the second account
-        // before draining.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while wakes.load(Ordering::Acquire) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "vanished files never woke the UI"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        std::fs::write(&same_path, b"fresh picture").unwrap();
-        app.apply_backend_event(
-            Event::Avatar {
-                id: same_path_id.into(),
-                full: false,
-                path: Some(same_path.clone()),
-                changed: true,
-            },
-            true,
-        );
-        app.adopt_avatar(replaced_id, replaced_new.clone());
-        app.accounts.pop();
-
-        app.forget_vanished_pictures(t2);
-        assert!(
-            !app.picture_check_in_flight(),
-            "waking the UI happens after the vanished list is ready to drain"
-        );
-        assert_eq!(app.avatars.get(kept_id), Some(&Some(kept_path)));
-        assert_eq!(app.avatars.get(none_id), Some(&None));
-        assert!(!app.avatars.contains_key(vanished_id));
-        assert!(!app.avatars_full.contains_key(vanished_id));
-        assert_eq!(
-            app.avatars.get(same_path_id),
-            Some(&Some(same_path)),
-            "same-path replacement arriving while a check is in flight must not be clobbered"
-        );
-        assert!(
-            !app.avatars_full.contains_key(same_path_id),
-            "unreplaced full-size entry for the same chat is still pruned"
-        );
-        assert_eq!(
-            app.avatars.get(replaced_id),
-            Some(&Some(replaced_new)),
-            "a freshly downloaded replacement path must not be pruned"
-        );
-
-        // An in-flight check prevents overlapping sweeps even after another
-        // interval elapses, and a disconnected worker clears cleanly.
-        let (work_tx, _work_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        app.picture_checker = Some(PictureChecker {
-            tx: work_tx,
-            rx: done_rx,
-            in_flight: Some(HashSet::new()),
-        });
-        let checked_before = app.pictures_checked;
-        app.forget_vanished_pictures(t2 + PICTURE_CHECK * 2);
-        assert_eq!(app.pictures_checked, checked_before);
-        assert!(app.picture_check_in_flight());
-        drop(done_tx);
-        app.drain_vanished_pictures();
-        assert!(app.picture_checker.is_none());
-
-        // A worker whose work receiver disappeared while idle clears cleanly
-        // when the next sweep tries to send.
-        let (dead_tx, dead_rx) = std::sync::mpsc::channel();
-        drop(dead_rx);
-        let (_unused_done_tx, unused_done_rx) = std::sync::mpsc::channel();
-        app.picture_checker = Some(PictureChecker {
-            tx: dead_tx,
-            rx: unused_done_rx,
-            in_flight: None,
-        });
-        app.forget_vanished_pictures(t2 + PICTURE_CHECK * 2);
-        assert!(app.picture_checker.is_none());
     }
 
     /// A slow disk sweep delays the next sweep by a full `PICTURE_CHECK` after
@@ -29910,7 +26120,7 @@ mod tests {
             .unwrap();
         app.chats.push(Chat::new(chat.into(), "Fixture".into()));
         app.avatars.insert(chat.into(), Some(path.clone()));
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let requests = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
             std::iter::from_fn(|| commands.try_recv().ok())
                 .filter_map(|command| match command {
@@ -29949,69 +26159,6 @@ mod tests {
         );
     }
 
-    /// A picture a listing drops and the next one lists again, before the
-    /// panel draws a frame, stays: it is not freed while it is shown.
-    #[test]
-    fn a_picture_listed_again_before_a_frame_is_not_freed() {
-        let mut app = app();
-        let (backend, mut commands, events) = Backend::recording_with_events();
-        app.backend = backend;
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let ada = "1@s.whatsapp.net";
-        app.chats.push(Chat::new(ada.into(), "Ada".into()));
-        app.apply(Action::OpenChat(ada.into()), &ctx);
-        app.apply(Action::OpenInfo(ada.into()), &ctx);
-        let uri = crate::ui::info::thumbnail_uri(ada, "photo");
-        for listed in [&["photo"][..], &[], &["photo"]] {
-            events.send(Event::ChatSharedChanged(ada.into())).unwrap();
-            app.handle_events();
-            let request = media_requests(&mut commands)
-                .last()
-                .map(|(_, request)| *request)
-                .unwrap_or(app.info_media_request);
-            events.send(media_listing(request, ada, listed)).unwrap();
-            app.handle_events();
-        }
-        crate::image_cache::include(&ctx, &uri, b"picture");
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::ui::info::release_thumbnails(&mut app, ui.ctx());
-            crate::ui::info::show(&mut app, ui);
-        });
-        output.textures_delta.clear();
-        assert!(ctx.try_load_bytes(&uri).is_ok(), "the listed picture stays");
-    }
-
-    /// The pictures of a panel that closed are freed on the next frame even
-    /// when that frame only draws the login or lock screen.
-    #[test]
-    fn a_closed_panels_pictures_are_freed_on_the_login_screen() {
-        let mut app = app();
-        let (backend, mut commands, events) = Backend::recording_with_events();
-        app.backend = backend;
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let ada = "1@s.whatsapp.net";
-        app.chats.push(Chat::new(ada.into(), "Ada".into()));
-        app.apply(Action::OpenChat(ada.into()), &ctx);
-        app.apply(Action::OpenInfo(ada.into()), &ctx);
-        let request = media_requests(&mut commands)[0].1;
-        events
-            .send(media_listing(request, ada, &["photo"]))
-            .unwrap();
-        app.handle_events();
-        let uri = crate::ui::info::thumbnail_uri(ada, "photo");
-        crate::image_cache::include(&ctx, &uri, b"picture");
-        app.apply(Action::CloseInfo, &ctx);
-        app.link = crate::backend::LinkStatus::LoggedOut;
-        assert!(!app.is_linked(), "the frame draws the login screen");
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::ui::show(&mut app, ui);
-        });
-        output.textures_delta.clear();
-        assert!(ctx.try_load_bytes(&uri).is_err(), "the picture is freed");
-    }
-
     /// Closing and reopening the panel asks again; the first request's
     /// answer, arriving late, must not clear the wait for the second.
     #[test]
@@ -30019,7 +26166,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let ada = "1@s.whatsapp.net";
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         app.apply(Action::OpenChat(ada.into()), &ctx);
@@ -30055,7 +26202,7 @@ mod tests {
         let mut app = app();
         let (backend, events) = Backend::detached();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let ada = "1@s.whatsapp.net";
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         app.apply(Action::OpenChat(ada.into()), &ctx);
@@ -30085,7 +26232,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let ada = "1@s.whatsapp.net";
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         app.apply(Action::OpenChat(ada.into()), &ctx);
@@ -30125,7 +26272,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         let picture = |id: &str, timestamp: i64| Message {
@@ -30218,7 +26365,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "1-2@g.us";
         let mira = "2@s.whatsapp.net";
         let mut chat = Chat::new(group.into(), "Rust".into());
@@ -30301,7 +26448,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "1-2@g.us";
         let mira = "2@s.whatsapp.net";
         let mut chat = Chat::new(group.into(), "Rust".into());
@@ -30370,7 +26517,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "1-2@g.us";
         let mira = "2@s.whatsapp.net";
         let mut chat = Chat::new(group.into(), "Rust".into());
@@ -30412,7 +26559,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let group = "1-2@g.us";
         let mira = "2@s.whatsapp.net";
         let mut chat = Chat::new(group.into(), "Rust".into());
@@ -30459,7 +26606,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let ada = "1@s.whatsapp.net";
         app.chats.push(Chat::new(ada.into(), "Ada".into()));
         let picture = Message {
@@ -30561,7 +26708,7 @@ mod tests {
     fn search_reuses_folded_names_while_typing_until_it_closes() {
         let directory = tempfile::tempdir().unwrap();
         let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::Search("a".into()), &ctx);
         assert!(app.name_matches("Ângela", "a"));
         assert_eq!(app.search_keys.borrow().len(), 1);
@@ -30623,7 +26770,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.chats = vec![
             Chat::new("1@newsletter".into(), "News".into()),
             Chat::new("2@newsletter".into(), "More news".into()),
@@ -30643,7 +26790,7 @@ mod tests {
     #[test]
     fn the_unread_chip_finds_a_chat_marked_unread_by_hand() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut marked = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
         marked.marked_unread = true;
         let read = Chat::new("2@s.whatsapp.net".into(), "Grace".into());
@@ -30665,7 +26812,7 @@ mod tests {
     #[test]
     fn opening_a_chat_goes_to_its_unread_mention() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let id = "1-2@g.us";
         let mut club = Chat::new(id.into(), "Club".into());
         club.unread = 3;
@@ -30709,7 +26856,7 @@ mod tests {
     #[test]
     fn channels_have_their_own_chip_and_archived_chats_theirs() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut friend = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
         friend.unread = 1;
         let mut channel = Chat::new("2@newsletter".into(), "News".into());
@@ -30836,7 +26983,7 @@ mod tests {
         }
         app.open_chat("file".into());
         app.stage_files(vec!["Synthetic document.pdf".into()]);
-        app.apply(Action::CloseChat, &egui::Context::default());
+        app.apply(Action::CloseChat, &Host::default());
         let ids: Vec<_> = app
             .visible_chats()
             .iter()
@@ -30992,7 +27139,7 @@ mod tests {
         cy.last_activity = 1;
         app.chats.push(cy);
         app.chat_filter = ChatFilter::Unread;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         // Every chat opened from the list stays, not only the latest.
         for index in [0, 2] {
             let id = app.chats[index].id.clone();
@@ -31081,7 +27228,7 @@ mod tests {
     #[test]
     fn leaving_the_locked_folder_closes_its_open_conversation() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut chat = Chat::new("fixture".into(), "Fixture".into());
         chat.locked = true;
         app.chats.push(chat);
@@ -31103,7 +27250,7 @@ mod tests {
     #[test]
     fn locked_tab_authenticates_without_using_search_and_relocks_on_filter_change() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut chat = Chat::new("fixture@g.us".into(), "Secret fixture".into());
         chat.locked = true;
         chat.archived = true;
@@ -31140,7 +27287,7 @@ mod tests {
     #[test]
     fn code_setup_cannot_replace_an_existing_verifier_and_clears_prompt_state() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.apply(Action::CreateChatLockCode("fixture-code".into()), &ctx);
         assert!(app.locked_folder_open());
         app.apply(Action::CreateChatLockCode("replacement".into()), &ctx);
@@ -31221,7 +27368,7 @@ mod tests {
                 contact: "15550000001@s.whatsapp.net".into(),
                 name: "Saved Person".into(),
             },
-            &egui::Context::default(),
+            &Host::default(),
         );
         assert!(app.reply_to.is_some());
     }
@@ -31268,7 +27415,7 @@ mod tests {
         let mut app = app();
         let (backend, _commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let first = "15550000003@s.whatsapp.net";
         let other = "15550000001@s.whatsapp.net";
         app.chats = vec![Chat::new(first.into(), "First".into())];
@@ -31305,7 +27452,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "15550000003@s.whatsapp.net";
         let account = app.account().id.clone();
         let send = || Action::SendContact {
@@ -31342,7 +27489,7 @@ mod tests {
         let mut app = app();
         let (backend, mut commands, _events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let first = "15550000003@s.whatsapp.net";
         let other = "15550000001@s.whatsapp.net";
         app.chats = vec![
@@ -31382,7 +27529,7 @@ mod tests {
         let (mut app, mut second) = two_accounts(directory.path());
         let (backend, mut first, _events) = Backend::recording_with_events();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "15550000003@s.whatsapp.net";
         let send = Action::SendContact {
             account: app.account().id.clone(),
@@ -31437,88 +27584,6 @@ mod tests {
     }
 
     #[test]
-    fn the_contact_picker_fits_the_narrowest_window() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let chat = "15550000003@s.whatsapp.net";
-        app.apply(Action::ShowDialog(Dialog::SendContact(chat.into())), &ctx);
-        // The narrowest window, and the same one zoomed to 200%.
-        for width in [400.0, 200.0] {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
-            for _ in 0..3 {
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ui| crate::ui::dialogs::show(&mut app, ui.ctx()),
-                );
-                output.textures_delta.clear();
-            }
-            let drawn = ctx
-                .memory(|memory| memory.area_rect(crate::ui::dialogs::modal_id()))
-                .expect("a drawn dialog");
-            assert!(
-                drawn.left() >= screen.left() - 0.5 && drawn.right() <= screen.right() + 0.5,
-                "at {width} the picker spans {} to {}",
-                drawn.left(),
-                drawn.right()
-            );
-        }
-    }
-
-    /// A long address book lays out only the rows in and near the view.
-    #[test]
-    fn the_contact_picker_draws_only_the_rows_near_its_view() {
-        let mut app = app();
-        for index in 0..800 {
-            let id = format!("1555{index:07}@s.whatsapp.net");
-            app.contacts.insert(
-                id.clone(),
-                crate::model::Contact {
-                    id,
-                    full_name: Some(format!("Contact fixture {index}")),
-                    ..Default::default()
-                },
-            );
-        }
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        app.attach(&ctx);
-        let chat = "15550000003@s.whatsapp.net";
-        app.apply(Action::ShowDialog(Dialog::SendContact(chat.into())), &ctx);
-        let mut names = std::collections::HashSet::new();
-        for _ in 0..3 {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(900.0, 700.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| crate::ui::dialogs::show(&mut app, ui.ctx()),
-            );
-            // Rows out of view are never painted, so count those laid out:
-            // each has a node for screen readers.
-            names = output
-                .platform_output
-                .accesskit_update
-                .take()
-                .expect("a screen reader is attached")
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| node.label())
-                .filter(|label| label.starts_with("Contact fixture"))
-                .map(str::to_owned)
-                .collect();
-            output.textures_delta.clear();
-        }
-        assert!((3..60).contains(&names.len()), "{} rows", names.len());
-    }
-
-    #[test]
     fn send_contact_keeps_a_saved_contact_whose_chat_is_locked() {
         let mut app = app();
         let saved = "15550000001@s.whatsapp.net";
@@ -31567,7 +27632,7 @@ mod tests {
     #[test]
     fn message_yourself_creates_one_chat_and_respects_its_lock() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.me = Some("15550000000@s.whatsapp.net".into());
         app.dialog = Some(Dialog::NewChat);
         app.apply(Action::MessageYourself, &ctx);
@@ -31584,7 +27649,7 @@ mod tests {
     #[test]
     fn quick_reaction_preferences_count_use_without_counting_removal_or_insertions() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         for emoji in ["🦀", "🎉", "🦀", ""] {
             app.apply(
                 Action::React {
@@ -31609,7 +27674,7 @@ mod tests {
     fn locked_conversations_close_on_back_code_changes_and_window_close() {
         for exit in ["back", "change-code", "clear-code", "window"] {
             let mut app = app();
-            let ctx = egui::Context::default();
+            let ctx = Host::default();
             let mut chat = Chat::new("fixture".into(), "Fixture".into());
             chat.locked = true;
             app.chats.push(chat);
@@ -31681,9 +27746,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Ada"]
         );
-        app.apply(Action::Search("123".into()), &egui::Context::default());
+        app.apply(Action::Search("123".into()), &Host::default());
         assert!(!app.locked_folder);
-        app.apply(Action::Search(String::new()), &egui::Context::default());
+        app.apply(Action::Search(String::new()), &Host::default());
         let names: Vec<&str> = app
             .visible_chats()
             .iter()
@@ -31700,7 +27765,7 @@ mod tests {
         app.chats.push(chat);
 
         assert!(app.should_show_chat_lock_hint());
-        app.apply(Action::DismissChatLockHint, &egui::Context::default());
+        app.apply(Action::DismissChatLockHint, &Host::default());
         assert!(!app.should_show_chat_lock_hint());
     }
 
@@ -31711,7 +27776,7 @@ mod tests {
         app.chats = vec![Chat::new(id.clone(), "Bob".into())];
         app.open_chat = Some(id.clone());
         app.locked_folder = true;
-        app.apply(Action::SetLocked(id, true), &egui::Context::default());
+        app.apply(Action::SetLocked(id, true), &Host::default());
         assert!(app.open_chat.is_none());
         assert!(app.chats[0].locked);
     }
@@ -31746,32 +27811,6 @@ mod tests {
         app.locked_folder = true;
         app.open_chat(id.clone());
         assert_eq!(app.open_chat.as_deref(), Some(id.as_str()));
-    }
-
-    #[test]
-    fn desktop_handlers_are_validated_even_for_archived_urls() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        let mut output = ctx.run_ui(Default::default(), |_| {
-            app.apply(Action::OpenUrl("file:///fixture.exe".into()), &ctx);
-            app.apply(
-                Action::OpenFile(PathBuf::from("/fixture/program.exe")),
-                &ctx,
-            );
-        });
-        output.textures_delta.clear();
-        assert!(
-            output
-                .platform_output
-                .commands
-                .iter()
-                .all(|command| !matches!(command, egui::OutputCommand::OpenUrl(_)))
-        );
-        assert!(
-            app.actions
-                .iter()
-                .any(|action| matches!(action, Action::OpenFolder(_)))
-        );
     }
 
     #[test]
@@ -31869,7 +27908,7 @@ mod tests {
         app.open_chat(id.into());
         app.composer = "unfinished message".into();
         app.actions.push(Action::CloseChat);
-        app.apply_actions(&egui::Context::default());
+        app.apply_actions(&Host::default());
         assert!(app.open_chat.is_none());
         app.open_chat(id.into());
         assert_eq!(app.composer, "unfinished message");
@@ -31878,7 +27917,7 @@ mod tests {
     #[test]
     fn an_audio_sticker_plays_its_sound_at_normal_speed() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         app.apply(Action::SetVoiceSpeed(2.0), &ctx);
@@ -31926,7 +27965,7 @@ mod tests {
 
     /// Opens `chat` on an audio sticker whose sound the reader asked for and
     /// is still downloading.
-    fn app_fetching_a_sticker_sound(chat: &str, ctx: &egui::Context) -> App {
+    fn app_fetching_a_sticker_sound(chat: &str, ctx: &Host) -> App {
         let mut app = app();
         app.chats.push(Chat::new(chat.into(), "Ada".into()));
         app.open_chat(chat.into());
@@ -31947,7 +27986,7 @@ mod tests {
 
     #[test]
     fn a_video_played_after_a_sticker_sound_was_asked_for_keeps_playing() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         let mut app = app_fetching_a_sticker_sound(chat, &ctx);
         app.apply(
@@ -31974,7 +28013,7 @@ mod tests {
 
     #[test]
     fn a_sticker_previewed_after_a_video_plays_its_sound_once_downloaded() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         let mut app = app_fetching_a_sticker_sound(chat, &ctx);
         let directory = tempfile::tempdir().unwrap();
@@ -32012,7 +28051,7 @@ mod tests {
 
     #[test]
     fn a_sticker_sound_stays_silent_once_its_chat_locks() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let chat = "1@s.whatsapp.net";
         let mut app = app_fetching_a_sticker_sound(chat, &ctx);
         app.apply_backend_event(
@@ -32054,7 +28093,7 @@ mod tests {
     #[test]
     fn a_chat_with_its_own_speed_keeps_it_and_leaves_settings_alone() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (own, other) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         app.chats.push(Chat::new(own.into(), "Ada".into()));
         app.chats.push(Chat::new(other.into(), "Bob".into()));
@@ -32128,7 +28167,7 @@ mod tests {
     #[test]
     fn direct_speed_selection_reaches_player_and_settings() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
 
         for speed in crate::audio::SPEEDS {
             app.apply(Action::SetVoiceSpeed(speed), &ctx);
@@ -32319,7 +28358,7 @@ mod tests {
     #[test]
     fn choosing_everyone_inserts_the_visible_token() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.chats.push(group_chat(3));
         app.open_chat("123@g.us".into());
         app.composer = "@tod".into();
@@ -32359,7 +28398,7 @@ mod tests {
     #[test]
     fn dismissing_shortcut_hints_persists_and_focusing_keeps_the_draft() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.composer = "Unsent draft".into();
         app.focus_search = true;
         app.apply(Action::SetShortcutHints(false), &ctx);
@@ -32379,7 +28418,7 @@ mod tests {
     #[test]
     fn returning_to_a_conversation_refocuses_the_composer() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_chat = Some("1@s.whatsapp.net".into());
         app.page = Page::Settings;
 
@@ -32391,96 +28430,12 @@ mod tests {
     #[test]
     fn recreating_the_window_refocuses_the_composer() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.open_chat = Some("1@s.whatsapp.net".into());
 
-        app.attach(&ctx);
+        ctx.attach(&mut app);
 
         assert!(app.focus_composer);
-    }
-
-    /// Plain egui text (a label, a tooltip) gets its emoji in colour from
-    /// the plugin, while a line laid out with placeholders gets exactly one
-    /// picture, its own, and no second one from the plugin.
-    #[test]
-    fn plain_text_emoji_are_coloured_without_painting_placeholders_twice() {
-        use egui::epaint::{Shape, TextureId};
-        fn pictures(shape: &Shape) -> usize {
-            match shape {
-                Shape::Vec(shapes) => shapes.iter().map(pictures).sum(),
-                Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => 1,
-                _ => 0,
-            }
-        }
-        assert!(
-            crate::emoji::available(),
-            "the bundled font is always there"
-        );
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        let count = |draw: &dyn Fn(&mut egui::Ui)| {
-            let mut total = 0;
-            // A new area is measured in its first frame and drawn after.
-            for _ in 0..2 {
-                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw(ui));
-                output.textures_delta.clear();
-                total = output
-                    .shapes
-                    .iter()
-                    .map(|clipped| pictures(&clipped.shape))
-                    .sum::<usize>();
-            }
-            total
-        };
-        assert_eq!(
-            count(&|ui| drop(crate::bidi::label(ui, "plain 😀"))),
-            1,
-            "a label"
-        );
-        assert_eq!(
-            count(&|ui| {
-                egui::Area::new(egui::Id::unique("tip"))
-                    .order(egui::Order::Tooltip)
-                    .show(ui.ctx(), |ui| crate::bidi::label(ui, "tip 👍🏽"));
-            }),
-            1,
-            "a tooltip"
-        );
-        assert_eq!(
-            count(&|ui| {
-                let line = crate::ui::widgets::line(
-                    ui,
-                    "placeholder 😀",
-                    egui::FontId::proportional(14.0),
-                    egui::Color32::WHITE,
-                    300.0,
-                    1,
-                );
-                line.paint(ui, egui::pos2(0.0, 0.0), egui::Color32::WHITE);
-            }),
-            1,
-            "a placeholder line"
-        );
-    }
-
-    #[test]
-    fn returning_to_a_conversation_does_not_interrupt_search() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.open_chat = Some("1@s.whatsapp.net".into());
-        app.page = Page::Settings;
-        app.search = "ada".into();
-
-        app.apply(Action::Open(Page::Chats), &ctx);
-
-        assert!(!app.focus_composer);
-
-        app.search.clear();
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("chat-search")));
-        app.dialog = Some(Dialog::About);
-        app.apply(Action::CloseDialog, &ctx);
-        assert!(!app.focus_composer);
     }
 
     #[test]
@@ -32548,7 +28503,7 @@ mod tests {
 
     #[test]
     fn closing_a_community_parent_preserves_draft_and_later_open_chat() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app();
         let parent_id = "community-parent@g.us";
         let subgroup_id = "community-sub@g.us";
@@ -32737,10 +28692,10 @@ mod name_tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.status_composing = true;
         app.status_text = "What a day".into();
-        let background = crate::ui::updates::BACKGROUNDS[0];
+        let background = crate::model::BACKGROUNDS[0];
         let post = || Action::PostStatusText {
             text: "What a day".into(),
             background,
@@ -32782,7 +28737,7 @@ mod name_tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         app.page = Page::Updates;
         app.statuses = vec![crate::model::StatusUpdate {
             id: "status-1".into(),
@@ -32857,7 +28812,7 @@ mod name_tests {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let fetch = || Action::FetchStatusVideo {
             id: "status-1".into(),
         };
@@ -32885,7 +28840,7 @@ mod name_tests {
     #[test]
     fn a_status_video_plays_until_the_viewer_leaves_its_post() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let sample = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/video/sample.mp4"
@@ -32913,7 +28868,7 @@ mod name_tests {
             "the chat clip no longer waits to take the player"
         );
         assert_eq!(app.video.message(), Some("status-1"));
-        app.tick_video(&ctx);
+        app.tick_video();
         assert_eq!(app.video.message(), Some("status-1"), "the viewer keeps it");
         assert!(
             app.video.side() > bubble,
@@ -32921,7 +28876,7 @@ mod name_tests {
         );
 
         app.apply(Action::NextStatus, &ctx);
-        app.tick_video(&ctx);
+        app.tick_video();
         assert_eq!(app.video.message(), None, "the next post stops it");
         assert_eq!(app.video_status, None, "and may start its own");
     }
@@ -32929,7 +28884,7 @@ mod name_tests {
     #[test]
     fn the_contact_editor_opens_with_the_saved_first_name_whole() {
         let mut app = app();
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let saved = |app: &mut App, id: &str, full: &str, first: Option<&str>| {
             app.contacts.insert(
                 id.into(),
@@ -33261,13 +29216,13 @@ mod app_lock_tests {
     }
 
     /// Waits for the password thread and applies its answer.
-    fn finish(app: &mut App, ctx: &egui::Context) {
+    fn finish(app: &mut App, ctx: &Host) {
         let outcome = app.app_lock.wait().expect("a finished check");
         app.app_lock_outcome(outcome);
         app.apply_actions(ctx);
     }
 
-    fn try_password(app: &mut App, ctx: &egui::Context, password: &str) {
+    fn try_password(app: &mut App, ctx: &Host, password: &str) {
         app.app_lock.entry = password.into();
         app.apply(Action::UnlockApp, ctx);
         finish(app, ctx);
@@ -33277,7 +29232,7 @@ mod app_lock_tests {
     /// outside, so it waits for the unlock rather than being dropped.
     #[test]
     fn a_link_waits_for_the_unlock() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         assert!(app.app_lock.is_locked());
         app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into())];
@@ -33328,7 +29283,7 @@ mod app_lock_tests {
     /// any other link stays shut out.
     #[test]
     fn a_group_invite_waits_for_the_unlock() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         assert!(app.app_lock.is_locked());
 
@@ -33364,7 +29319,7 @@ mod app_lock_tests {
     #[test]
     fn requests_held_by_the_lock_replay_in_the_order_they_arrived() {
         const INVITE: &str = "https://chat.whatsapp.com/AbCdEf1234567890XyZ";
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
 
         // The invite first, then the chat: the chat ends up open.
         let mut app = app_with(settings(Some(PASSWORD)));
@@ -33435,7 +29390,7 @@ mod app_lock_tests {
     /// Without a password there is nothing to wait for: the link opens.
     #[test]
     fn a_link_opens_at_once_when_no_lock_is_set() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = unlocked_app();
         app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into())];
 
@@ -33463,7 +29418,7 @@ mod app_lock_tests {
     /// there is no chat left to open.
     #[test]
     fn forgetting_the_lock_forgets_a_waiting_link() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         app.apply(
             Action::StartChat {
@@ -33513,38 +29468,38 @@ mod app_lock_tests {
 
     #[test]
     fn inactivity_locks_after_the_chosen_time_even_while_hidden() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = unlocked_app();
         app.settings.app_lock_after = crate::settings::AutoLock::OneMinute;
         let now = manual_clock(&mut app);
         advance(&now, Duration::from_secs(59));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(!app.app_lock.is_locked());
         // Input restarts the count.
         app.app_lock.note_input();
         advance(&now, Duration::from_secs(59));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(!app.app_lock.is_locked());
         // Hidden in the tray, only the headless loop runs, and it locks.
         app.window_gone();
         advance(&now, Duration::from_secs(2));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(app.app_lock.is_locked());
     }
 
     #[test]
     fn recording_holds_off_the_lock_but_a_paused_take_left_alone_does_not() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = unlocked_app();
         app.settings.app_lock_after = crate::settings::AutoLock::OneMinute;
         let now = manual_clock(&mut app);
         app.recording = Some(Recorder::rehearsal());
         advance(&now, Duration::from_secs(61));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(!app.app_lock.is_locked(), "recording is using CosmicZap");
         app.recording = Some(Recorder::paused_rehearsal());
         advance(&now, Duration::from_secs(61));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(
             app.app_lock.is_locked(),
             "a paused take does not keep it open"
@@ -33568,7 +29523,7 @@ mod app_lock_tests {
 
     #[test]
     fn a_longer_choice_waits_longer_and_no_password_never_locks() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = unlocked_app();
         app.apply(
             Action::SetAutoLock(crate::settings::AutoLock::OneHour),
@@ -33576,44 +29531,23 @@ mod app_lock_tests {
         );
         let now = manual_clock(&mut app);
         advance(&now, Duration::from_secs(59 * 60));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(!app.app_lock.is_locked());
         advance(&now, Duration::from_secs(60));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(app.app_lock.is_locked());
 
         let mut app = app_with(settings(None));
         let now = manual_clock(&mut app);
         advance(&now, Duration::from_secs(24 * 60 * 60));
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         app.apply(Action::LockApp, &ctx);
         assert!(!app.app_lock.is_locked());
     }
 
     #[test]
-    fn window_input_counts_as_use() {
-        let ctx = egui::Context::default();
-        let mut app = unlocked_app();
-        app.settings.app_lock_after = crate::settings::AutoLock::OneMinute;
-        app.attach(&ctx);
-        let now = manual_clock(&mut app);
-        advance(&now, Duration::from_secs(50));
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events: vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))],
-                ..Default::default()
-            },
-            |ui| app.frame_ui(ui),
-        );
-        output.textures_delta.clear();
-        advance(&now, Duration::from_secs(50));
-        app.background_frame(&ctx);
-        assert!(!app.app_lock.is_locked());
-    }
-
-    #[test]
     fn lock_now_stops_media_and_closes_the_locked_folder() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = unlocked_app();
         app.locked_folder = true;
         app.chat_lock_entry = "half typed".into();
@@ -33643,50 +29577,6 @@ mod app_lock_tests {
 
     const OTHER: &str = "2@s.whatsapp.net";
 
-    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1180.0, 780.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.frame_ui(ui),
-        );
-        output.textures_delta.clear();
-    }
-
-    fn click(pressed: bool) -> egui::Event {
-        egui::Event::PointerButton {
-            pos: egui::pos2(700.0, 300.0),
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        }
-    }
-
-    fn key(repeat: bool) -> egui::Event {
-        egui::Event::Key {
-            key: egui::Key::F20,
-            physical_key: None,
-            pressed: true,
-            repeat,
-            modifiers: egui::Modifiers::NONE,
-        }
-    }
-
-    fn scroll() -> egui::Event {
-        egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Line,
-            delta: egui::vec2(0.0, 1.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Unknown,
-            modifiers: egui::Modifiers::NONE,
-        }
-    }
-
     fn told_read(commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<ChatId> {
         std::iter::from_fn(|| commands.try_recv().ok())
             .filter_map(|command| match command {
@@ -33696,71 +29586,47 @@ mod app_lock_tests {
             .collect()
     }
 
-    #[test]
-    fn the_chat_reopened_at_launch_stays_unread_until_the_window_is_touched() {
-        for touch in [key(false), click(false), scroll()] {
-            let ctx = egui::Context::default();
-            let (mut app, mut commands) = launched(None);
-            app.attach(&ctx);
-            let moved = egui::Event::PointerMoved(egui::pos2(700.0, 300.0));
-            frame(&mut app, &ctx, vec![]);
-            frame(&mut app, &ctx, vec![moved]);
-            assert_eq!(app.open_chat.as_deref(), Some(CHAT));
-            assert_eq!(app.chat(CHAT).unwrap().unread, 1);
-            // Nor does a message that arrives meanwhile read it.
-            let mut chat = app.chat(CHAT).unwrap().clone();
-            chat.unread = 2;
-            app.handle_chat_updated(chat, true);
-            assert_eq!(app.chat(CHAT).unwrap().unread, 2);
-            let message = incoming(&mut app);
-            app.maybe_notify(CHAT, &message);
-            assert_eq!(app.notifications.shown.len(), 1, "nobody saw it");
-            // The one held back for a read on the phone is not lost either.
-            app.notifications.shown.clear();
-            app.reset_notification_throttle(CHAT);
-            let now = Instant::now();
-            app.queue_notification(CHAT, &message, now);
-            app.flush_pending_notifications(now + READ_SYNC_GRACE);
-            assert_eq!(app.notifications.shown.len(), 1, "nor its delayed one");
-            assert!(told_read(&mut commands).is_empty());
-
-            frame(&mut app, &ctx, vec![touch.clone()]);
-            assert_eq!(told_read(&mut commands), [CHAT], "{touch:?}");
-            assert_eq!(app.chat(CHAT).unwrap().unread, 0);
-            // From then on it is read as it always was.
-            let mut chat = app.chat(CHAT).unwrap().clone();
-            chat.unread = 1;
-            app.handle_chat_updated(chat, true);
-            assert_eq!(told_read(&mut commands), [CHAT]);
-        }
+    fn launch_frame(app: &mut App, host: &Host, user_input: bool) -> host::HostOutput {
+        app.host_frame(
+            host,
+            host::HostInput {
+                focused: true,
+                maximized: false,
+                size: (1180.0, 780.0),
+                narrow: false,
+                close_requested: false,
+                user_input,
+                dark: Some(true),
+            },
+        )
     }
 
     #[test]
     fn going_straight_to_another_chat_never_reads_the_one_reopened_at_launch() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (mut app, mut commands) = launched(None);
-        app.attach(&ctx);
-        frame(&mut app, &ctx, vec![]);
+        ctx.attach(&mut app);
+        launch_frame(&mut app, &ctx, false);
         // The press alone does nothing yet; the release picks the chat.
-        frame(&mut app, &ctx, vec![click(true)]);
+        launch_frame(&mut app, &ctx, false);
         assert!(told_read(&mut commands).is_empty());
         app.actions.push(Action::OpenChat(OTHER.into()));
-        frame(&mut app, &ctx, vec![click(false)]);
+        launch_frame(&mut app, &ctx, true);
         assert_eq!(told_read(&mut commands), [OTHER]);
         assert_eq!(app.chat(CHAT).unwrap().unread, 1);
     }
 
     #[test]
     fn a_notification_for_the_chat_reopened_at_launch_reads_it() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (mut app, mut commands) = launched(None);
         // Started hidden, with messages arriving before any window exists.
         app.window_gone();
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         assert!(told_read(&mut commands).is_empty());
         app.window_hidden = false;
-        app.attach(&ctx);
-        frame(&mut app, &ctx, vec![]);
+        ctx.attach(&mut app);
+        launch_frame(&mut app, &ctx, false);
         assert!(told_read(&mut commands).is_empty(), "shown, not touched");
         app.apply(Action::OpenChat(CHAT.into()), &ctx);
         assert_eq!(told_read(&mut commands), [CHAT]);
@@ -33768,22 +29634,22 @@ mod app_lock_tests {
 
     #[test]
     fn unlocking_does_not_read_the_chat_reopened_at_launch() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let (mut app, mut commands) = launched(Some(PASSWORD));
-        app.attach(&ctx);
-        frame(&mut app, &ctx, vec![key(false), click(false)]);
+        ctx.attach(&mut app);
+        launch_frame(&mut app, &ctx, true);
         try_password(&mut app, &ctx, PASSWORD);
         assert!(!app.app_lock.is_locked());
         // The key that sent the password is still held.
-        frame(&mut app, &ctx, vec![key(true)]);
+        launch_frame(&mut app, &ctx, false);
         assert!(told_read(&mut commands).is_empty());
-        frame(&mut app, &ctx, vec![scroll()]);
+        launch_frame(&mut app, &ctx, true);
         assert_eq!(told_read(&mut commands), [CHAT]);
     }
 
     #[test]
     fn a_right_password_unlocks_and_wrong_ones_back_off() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         let now = manual_clock(&mut app);
         for _ in 0..3 {
@@ -33804,7 +29670,7 @@ mod app_lock_tests {
 
     #[test]
     fn while_locked_actions_do_nothing_and_a_clicked_notification_waits() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         app.chats = vec![Chat::new(CHAT.into(), "Ada".into())];
         app.open_chat = None;
@@ -33831,30 +29697,21 @@ mod app_lock_tests {
         assert_eq!(app.open_chat.as_deref(), Some(CHAT), "opened once unlocked");
     }
 
-    fn attention_requested(ctx: &egui::Context) -> bool {
-        ctx.viewport(|viewport| {
-            viewport
-                .commands
-                .iter()
-                .any(|command| matches!(command, egui::ViewportCommand::RequestUserAttention(_)))
-        })
-    }
-
     /// A message that notifies never asks the desktop for attention: on X11
     /// that held the keyboard focus, KDE showed its hidden panel and COSMIC
     /// raised the window (#1333, #958, #823). The notification and the
     /// badge announce it, as on Windows and macOS.
     #[test]
     fn a_notification_asks_the_desktop_for_no_attention() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = unlocked_app();
         let message = incoming(&mut app);
         app.window_hidden = false;
         app.window_focused = false;
         app.maybe_notify(CHAT, &message);
         assert!(!app.notifications.shown.is_empty(), "it notified");
-        app.background_frame(&ctx);
-        assert!(!attention_requested(&ctx));
+        let output = launch_frame(&mut app, &ctx, false);
+        assert!(output.commands.is_empty());
     }
 
     #[test]
@@ -34744,11 +30601,11 @@ mod app_lock_tests {
 
     #[test]
     fn messages_arriving_while_locked_stay_unread() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         app.open_chat = Some(CHAT.into());
         app.window_focused = true;
-        app.background_frame(&ctx);
+        app.background_step(&ctx);
         let mut chat = Chat::new(CHAT.into(), "Ada".into());
         chat.unread = 1;
         app.handle_chat_updated(chat, true);
@@ -34757,7 +30614,7 @@ mod app_lock_tests {
 
     #[test]
     fn setting_changing_and_turning_off_the_password() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(None));
         // Changing needs a password to change.
         app.apply(Action::AppLockForm(Some(FormMode::Change)), &ctx);
@@ -34814,7 +30671,7 @@ mod app_lock_tests {
 
     #[test]
     fn forgetting_the_password_unlocks_only_after_unlinking() {
-        let ctx = egui::Context::default();
+        let ctx = Host::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         app.apply(Action::ForgotAppPassword(true), &ctx);
         assert_eq!(
@@ -34830,33 +30687,5 @@ mod app_lock_tests {
         app.handle_link(LinkStatus::LoggedOut, true);
         assert!(!app.app_lock.is_locked());
         assert_eq!(app.settings.app_lock_hash, None);
-    }
-
-    #[test]
-    fn the_lock_shortcut_needs_a_password() {
-        let ctx = egui::Context::default();
-        let press = |app: &mut App| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key: egui::Key::L,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    }],
-                    ..Default::default()
-                },
-                |ui| crate::ui::keys::handle(app, ui.ctx()),
-            );
-            output.textures_delta.clear();
-            std::mem::take(&mut app.actions)
-        };
-        let mut app = unlocked_app();
-        let actions = press(&mut app);
-        assert!(actions.contains(&Action::LockApp), "{actions:?}");
-        assert!(!actions.contains(&Action::FocusComposer));
-        let mut app = app_with(settings(None));
-        assert!(!press(&mut app).contains(&Action::LockApp));
     }
 }

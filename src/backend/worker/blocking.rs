@@ -286,7 +286,7 @@ mod tests {
             });
 
             let root = tempfile::tempdir().unwrap();
-            let (mut app, incoming) = crate::app::App::headless(
+            let (mut app, _incoming) = crate::app::App::headless(
                 crate::paths::AppDirs::under(root.path()),
                 crate::settings::Settings::default(),
             );
@@ -300,17 +300,10 @@ mod tests {
                 blocked: !blocked,
                 from_list: blocked,
             });
-            let ctx = egui::Context::default();
-            app.attach(&ctx);
             worker.learn_lid("200000000000001", "15550002222");
             // A frame may consume just one event before the next one is queued.
             for event in events.try_iter() {
-                incoming.send(event).unwrap();
-                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.background_frame(ui.ctx());
-                    app.frame_ui(ui);
-                });
-                output.textures_delta.clear();
+                app.apply_backend_event(event, true);
                 for id in app.blocklist.ids.iter().flatten() {
                     assert!(
                         app.chat(id).is_some_and(|chat| chat.locked),

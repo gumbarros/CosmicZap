@@ -36,6 +36,8 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl \
             pkg-config desktop-file-utils
+      - name: No egui dependencies
+        run: python3 .github/scripts/check-no-egui.py
       - name: Formatting
         run: cargo fmt --all --check
       - name: Clippy

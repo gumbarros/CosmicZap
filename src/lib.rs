@@ -17,11 +17,10 @@ pub mod bidi;
 pub mod blocking;
 pub mod bounded_image;
 pub mod call_audio;
-pub mod call_diag;
+pub use cosmiczap_engine::call_diag;
 pub mod call_tones;
 pub mod calls;
 pub mod camera;
-pub mod caret;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod diagnostics;
@@ -30,10 +29,8 @@ pub mod emoji;
 pub mod geo;
 pub mod group_admin;
 pub mod i18n;
-pub mod identity;
-pub mod image_cache;
+pub use cosmiczap_engine::identity;
 pub mod image_preview;
-pub mod ime;
 pub mod lottie;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -41,7 +38,7 @@ pub mod markup;
 pub mod media_pause;
 pub mod mentions;
 pub mod model;
-pub mod motion;
+pub use cosmiczap_engine::list_nav;
 pub mod nav;
 pub mod new_group;
 pub mod notify;
@@ -49,7 +46,6 @@ pub mod opener;
 pub mod paths;
 pub mod privacy;
 pub mod proxy;
-pub mod qr;
 pub mod safety;
 pub mod settings;
 pub mod single_instance;
@@ -58,7 +54,7 @@ pub mod sticker_meta;
 pub mod sticker_search;
 pub mod target;
 pub mod theme;
-pub mod timestretch;
+pub use cosmiczap_engine::timestretch;
 pub mod tls;
 pub mod transcript;
 pub mod transport;
@@ -67,8 +63,10 @@ pub mod updates;
 pub mod util;
 pub mod video;
 pub mod video_rate;
-pub mod voice;
+pub use cosmiczap_engine::voice;
 pub mod wallpaper;
 
-/// The headless context the application keeps its clocks in.
-pub use egui;
+/// Pixel formats shared by the existing media decoders and palette.
+pub use theme::Color32;
+
+pub use image::RgbaImage;

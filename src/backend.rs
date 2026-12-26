@@ -15,10 +15,10 @@ use crate::model::{
 };
 use crate::paths::AccountDirs;
 
-pub mod picture_edit;
+pub use cosmiczap_engine::picture_edit;
 
 // Re-exported so the picker can detect pasted Signal pack links.
-mod read_sync;
+use cosmiczap_engine::read_sync;
 pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
@@ -986,47 +986,47 @@ pub enum Command {
     },
     /// Builds a bounded pasted-picture preview away from the UI thread.
     PreparePicturePreview {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         width: usize,
         height: usize,
         rgba: Arc<Vec<u8>>,
     },
     /// Internal: the bounded preview produced by a blocking worker.
     PicturePreviewReady {
-        target: crate::app::AttachmentId,
-        image: Option<egui::ColorImage>,
+        target: crate::model::AttachmentId,
+        image: Option<image::RgbaImage>,
     },
     /// Reads a staged picture's size, so the cropper can open on it.
     InspectPicture {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         path: PathBuf,
     },
     /// Internal: the inspected picture, or why it could not be read.
     PictureInspected {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<crate::model::InspectedPicture, String>,
     },
     /// Reads the colours a pixelated region of the picture being edited is
     /// painted in, so the editor shows what writing it will.
     SamplePicture {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         origin: crate::model::PictureOrigin,
     },
     /// Internal: the sampled colours, or why they could not be read.
     PictureSampled {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<crate::model::PictureBlocks, String>,
     },
     /// Draws the marks on a staged picture, then turns and crops it, writing
     /// the result beside the media cache so it can be sent in place of the
     /// original.
     ApplyPictureEdit {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         origin: crate::model::PictureOrigin,
     },
     /// Internal: the edited picture, ready to replace the staged attachment.
     PictureEdited {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<PathBuf, String>,
     },
     /// Creates an empty local sticker pack under the given name.
@@ -1683,24 +1683,24 @@ pub enum Event {
     },
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {
-        target: crate::app::AttachmentId,
-        image: Option<egui::ColorImage>,
+        target: crate::model::AttachmentId,
+        image: Option<image::RgbaImage>,
     },
     /// A staged picture's size, so the cropper can open on it.
     PictureInspected {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<crate::model::InspectedPicture, String>,
     },
     /// The colours a pixelated region of the picture being edited is
     /// painted in, or why they could not be read.
     PictureSampled {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<crate::model::PictureBlocks, String>,
     },
     /// An edited picture, ready to replace the staged attachment, or why it
     /// could not be written.
     PictureEdited {
-        target: crate::app::AttachmentId,
+        target: crate::model::AttachmentId,
         result: Result<PathBuf, String>,
     },
     /// A shared sticker pack, ready to view, with its publisher; or why it
@@ -1892,8 +1892,8 @@ pub enum Event {
     },
     /// One video frame for the call screen: our own preview, the peer's picture, or both.
     CallVideo {
-        local: Option<Arc<egui::ColorImage>>,
-        remote: Option<Arc<egui::ColorImage>>,
+        local: Option<Arc<image::RgbaImage>>,
+        remote: Option<Arc<image::RgbaImage>>,
         /// Whose picture `remote` is on a group call, by chat id; `None` for the peer of a
         /// one-to-one call.
         from: Option<String>,
@@ -2079,8 +2079,7 @@ pub enum Unsent {
     Gif,
 }
 
-/// Cross-thread window wake handle: repaints whichever window exists.
-pub use fastframe_shell::Waker;
+pub use cosmiczap_engine::waker::Waker;
 
 /// UI handle to the backend runtime.
 pub struct Backend {
@@ -2089,7 +2088,7 @@ pub struct Backend {
     events: std::sync::mpsc::Receiver<Event>,
     thread: Option<std::thread::JoinHandle<()>>,
     offline: bool,
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(test)]
     demo_commands: Option<std::sync::Mutex<Vec<Command>>>,
     #[cfg(any(test, feature = "demo"))]
     demo_events: Option<std::sync::mpsc::Sender<Event>>,
@@ -2131,7 +2130,7 @@ impl Backend {
             events: event_rx,
             thread: Some(thread),
             offline: false,
-            #[cfg(any(test, feature = "demo"))]
+            #[cfg(test)]
             demo_commands: None,
             #[cfg(any(test, feature = "demo"))]
             demo_events: None,
@@ -2151,7 +2150,7 @@ impl Backend {
                 events: event_rx,
                 thread: None,
                 offline: true,
-                #[cfg(any(test, feature = "demo"))]
+                #[cfg(test)]
                 demo_commands: None,
                 #[cfg(any(test, feature = "demo"))]
                 demo_events: Some(event_tx.clone()),
@@ -2244,7 +2243,7 @@ impl Backend {
                     .ok();
                 return;
             }
-            #[cfg(any(test, feature = "demo"))]
+            #[cfg(test)]
             if let Some(commands) = &self.demo_commands {
                 commands
                     .lock()
@@ -2258,34 +2257,24 @@ impl Backend {
 
     /// Wake an offline demo when its local preview worker finishes.
     #[cfg(any(test, feature = "demo"))]
-    pub(crate) fn attach_demo_window(&self, ctx: &egui::Context) {
-        self.demo_waker.attach(ctx);
+    pub(crate) fn demo_waker(&self) -> &Waker {
+        &self.demo_waker
     }
 
     /// Captures real UI commands for an offline demo's local responder.
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(test)]
     pub(crate) fn record_demo_commands(&mut self) {
         assert!(self.offline && self.thread.is_none());
         self.demo_commands = Some(Default::default());
     }
 
-    #[cfg(any(test, feature = "demo"))]
+    #[cfg(test)]
     pub(crate) fn take_demo_commands(&self) -> Vec<Command> {
         self.demo_commands
             .as_ref()
             .map_or_else(Vec::new, |commands| {
                 std::mem::take(&mut *commands.lock().unwrap_or_else(|p| p.into_inner()))
             })
-    }
-
-    /// Delivers `event` to the window as the worker would, for an offline
-    /// demo playing the other side of a call.
-    #[cfg(any(test, feature = "demo"))]
-    pub(crate) fn deliver_demo_event(&self, event: Event) {
-        if let Some(events) = &self.demo_events {
-            let _ = events.send(event);
-            self.demo_waker.wake();
-        }
     }
 
     pub fn poll(&self) -> Vec<Event> {

@@ -3,12 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use egui::accesskit::{Live, Role};
-
 /// How long an announcement waits to be spoken: as long as an info toast
-/// stays on screen. eframe draws no frame for a minimized, covered or
-/// hidden window, so nothing is spoken then; what is older than this when
-/// a frame comes is stale and dropped. An error waits, as its toast stays
+/// stays on screen. A hidden window speaks when it is shown again and
+/// discards announcements that have gone stale. An error waits, as its toast stays
 /// on screen until it is closed.
 const FRESH: Duration = crate::app::INFO_TOAST_LIFETIME;
 
@@ -54,10 +51,6 @@ pub struct Announcer {
     next: usize,
 }
 
-pub fn announcer_id(slot: usize) -> egui::Id {
-    egui::Id::unique(("announcer", slot))
-}
-
 impl Announcer {
     pub fn say(&mut self, category: Category, text: impl Into<String>) {
         let text = text.into();
@@ -89,8 +82,8 @@ impl Announcer {
         }
     }
 
-    /// Emits both announcer nodes; call once per frame.
-    pub fn show(&mut self, ctx: &egui::Context, private_allowed: bool) {
+    /// Advances both live-region slots for the next window frame.
+    pub fn settle(&mut self, private_allowed: bool) {
         let now = Instant::now();
         let items: Vec<_> = std::mem::take(&mut self.queue)
             .into_iter()
@@ -126,24 +119,12 @@ impl Announcer {
             }
             self.slots[slot] = (text, assertive, private);
         }
-        let ppp = f64::from(ctx.pixels_per_point());
-        for (slot, (text, assertive, _)) in self.slots.iter().enumerate() {
-            ctx.accesskit_node_builder(announcer_id(slot), |node| {
-                node.set_role(Role::Label);
-                node.set_value(text.clone());
-                node.set_live(if *assertive {
-                    Live::Assertive
-                } else {
-                    Live::Polite
-                });
-                node.set_bounds(egui::accesskit::Rect {
-                    x0: 0.0,
-                    y0: 0.0,
-                    x1: ppp,
-                    y1: ppp,
-                });
-            });
-        }
+    }
+
+    pub fn regions(&self) -> [(&str, bool); 2] {
+        self.slots
+            .each_ref()
+            .map(|(text, assertive, _)| (text.as_str(), *assertive))
     }
 
     #[cfg(test)]
@@ -156,15 +137,8 @@ impl Announcer {
 mod tests {
     use super::*;
 
-    fn frame(announcer: &mut Announcer, private: bool) -> egui::FullOutput {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            announcer.show(ui.ctx(), private)
-        });
-        // Dropping unapplied texture deltas would panic.
-        output.textures_delta.clear();
-        output
+    fn frame(announcer: &mut Announcer, private: bool) {
+        announcer.settle(private);
     }
 
     impl Announcer {
@@ -234,16 +208,8 @@ mod tests {
         let mut announcer = Announcer::default();
         announcer.say(Category::Status, "Copied");
         announcer.say(Category::Error, "Could not send");
-        let output = frame(&mut announcer, true);
-        let tree = output.platform_output.accesskit_update.unwrap();
-        let node = tree
-            .nodes
-            .iter()
-            .find(|(id, _)| *id == announcer_id(0).accesskit_id())
-            .map(|(_, node)| node)
-            .unwrap();
-        assert_eq!(node.value(), Some("Could not send. Copied"));
-        assert_eq!(node.live(), Some(egui::accesskit::Live::Assertive));
+        frame(&mut announcer, true);
+        assert_eq!(announcer.regions()[0], ("Could not send. Copied", true));
     }
 
     #[test]
@@ -259,32 +225,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_new_keeps_both_nodes_every_frame() {
-        let mut announcer = Announcer::default();
-        let output = frame(&mut announcer, true);
-        let tree = output.platform_output.accesskit_update.unwrap();
-        for slot in 0..2 {
-            assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(id, _)| *id == announcer_id(slot).accesskit_id())
-            );
-        }
-    }
-
-    #[test]
     fn locking_clears_text_spoken_before_it() {
         let mut announcer = Announcer::default();
         announcer.say(Category::Message, "Ada: secret");
         frame(&mut announcer, true);
         assert_eq!(announcer.spoken()[0], "Ada: secret");
-        let output = frame(&mut announcer, false);
-        let tree = output.platform_output.accesskit_update.unwrap();
-        assert!(
-            tree.nodes
-                .iter()
-                .all(|(_, node)| node.value() != Some("Ada: secret"))
-        );
+        frame(&mut announcer, false);
         assert!(
             announcer
                 .spoken()

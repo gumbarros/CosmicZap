@@ -1,39 +1,25 @@
-//! Playback for WhatsApp GIFs, animated WebP and Lottie stickers, and downloaded media posters.
+//! Decoding for GIFs, animated WebP, Lottie stickers, clips and media posters.
 //!
 //! Decoding runs off the UI thread. Photos, GIFs, and H.264 MP4 decode in-process;
-//! other MP4 codecs use `ffmpeg` when available. Idle animations are removed
-//! from memory, and one that stopped playing goes back to its first frame, the
-//! poster, until it plays again.
+//! other MP4 codecs use `ffmpeg` when available. The frontend owns playback
+//! timing and cached frames.
 
-use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-use egui::{ColorImage, TextureHandle, TextureOptions};
+use std::time::Duration;
 
 /// Maximum frame width uploaded to the GPU.
 const MAX_WIDTH: u32 = 320;
 /// Maximum frames kept per animation.
 const MAX_FRAMES: usize = 150;
-/// Time an unseen animation remains decoded.
-const IDLE: Duration = Duration::from_secs(20);
-/// Time a stopped animation keeps every frame before it goes back to its
-/// poster, so a pointer that comes right back finds it ready to play.
-const LINGER: Duration = Duration::from_secs(5);
-/// A playing animation not drawn within this window has left the viewport.
-const VISIBLE: Duration = Duration::from_millis(500);
 /// Maximum concurrent decoders.
 const MAX_DECODERS: usize = 2;
 /// Bound source pixels before either poster decoder allocates its full canvas.
 const MAX_IMAGE_SIDE: u32 = 4096;
 /// Encoded sources and each image decoder use at most this allocation allowance.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Global texture-frame budget. Least-recently-used animations are removed first.
-const MAX_RESIDENT_FRAMES: usize = 450;
 
 static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -47,388 +33,16 @@ impl Drop for DecodeSlot {
 }
 
 pub struct Decoded {
-    pub frames: Vec<(ColorImage, Duration)>,
+    pub frames: Vec<(image::RgbaImage, Duration)>,
 }
-
-struct Playing {
-    frames: Vec<(TextureHandle, Duration)>,
-    total: Duration,
-    started: Instant,
-    last_drawn: Instant,
-    /// When it was last drawn playing.
-    last_played: Instant,
-    animating: bool,
-    /// The last pass that drew it playing. A paused draw of the same file in
-    /// another place, such as a chat bubble behind the sticker viewer, must
-    /// not restart it from the first frame on every pass.
-    played_in: u64,
-    /// Whether every frame is decoded. Paused animations can fall back to
-    /// their poster under the shared budget; playing visible animations keep
-    /// their frames until they leave the viewport.
-    complete: bool,
-    /// A decode of every frame is running for this poster.
-    upgrading: bool,
-}
-
-enum Entry {
-    Decoding,
-    Failed,
-    Ready(Playing),
-}
-
-/// Resident animations plus the bookkeeping the eviction sweep needs.
-#[derive(Default)]
-struct Animations {
-    entries: HashMap<PathBuf, Entry>,
-    /// Paths a sweep found idle. A `frame` call for the path clears the mark,
-    /// so only an animation that misses a whole sweep interval undrawn is
-    /// evicted.
-    idle: HashSet<PathBuf>,
-    /// When the eviction sweep last ran.
-    last_sweep: Option<Instant>,
-}
-
-#[derive(Clone, Default)]
-struct Cache(Arc<Mutex<Animations>>);
 
 /// Result returned by a decoder thread, and whether it holds every frame
 /// rather than only the poster.
 pub type Delivery = (PathBuf, Option<Decoded>, bool);
 
-/// Decoded frames waiting for texture upload.
+/// Decoded frames waiting for their frontend.
 #[derive(Clone, Default)]
 pub struct Inbox(pub Arc<Mutex<Vec<Delivery>>>);
-
-fn cache(ctx: &egui::Context) -> Cache {
-    cache_for(ctx, egui::Id::unique("default"))
-}
-
-fn cache_for(ctx: &egui::Context, scope: egui::Id) -> Cache {
-    ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Cache>(egui::Id::unique(("animations", scope)))
-            .clone()
-    })
-}
-
-#[cfg(test)]
-fn inbox(ctx: &egui::Context) -> Inbox {
-    inbox_for(ctx, egui::Id::unique("default"))
-}
-
-pub fn inbox_for(ctx: &egui::Context, scope: egui::Id) -> Inbox {
-    ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Inbox>(egui::Id::unique(("animation-inbox", scope)))
-            .clone()
-    })
-}
-
-/// Current display state for a media file.
-pub enum Frame {
-    /// Current animation frame.
-    Ready(TextureHandle),
-    /// Decode in progress; show the poster.
-    Pending,
-    /// Unsupported in-app; show the poster and allow opening the file.
-    Unavailable,
-}
-
-/// Returns the current frame, starting decoding when needed.
-///
-/// A visible but paused animation returns its first frame without scheduling
-/// another repaint. This keeps animated media idle until playback is wanted.
-pub fn frame(ui: &egui::Ui, path: &Path, rect: egui::Rect, animate: bool) -> Frame {
-    frame_with_cache(ui, path, rect, animate, egui::Id::unique("default"))
-}
-
-/// Returns an animation frame from a separate cache.
-pub fn frame_with_cache(
-    ui: &egui::Ui,
-    path: &Path,
-    rect: egui::Rect,
-    animate: bool,
-    scope: egui::Id,
-) -> Frame {
-    frame_inner(ui, path, rect, animate, scope)
-}
-
-fn frame_inner(
-    ui: &egui::Ui,
-    path: &Path,
-    rect: egui::Rect,
-    animate: bool,
-    scope: egui::Id,
-) -> Frame {
-    // ScrollArea still lays out clipped rows. They must neither start decoders
-    // nor keep the window repainting while their pixels are off screen.
-    if !ui.is_rect_visible(rect) {
-        return Frame::Pending;
-    }
-    let ctx = ui.ctx();
-    let cache = cache_for(ctx, scope);
-    let inbox = inbox_for(ctx, scope);
-    // Upload decoded frames on the UI thread.
-    let arrived: Vec<Delivery> =
-        std::mem::take(&mut *inbox.0.lock().unwrap_or_else(|p| p.into_inner()));
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    let uploaded = !arrived.is_empty();
-    for (arrived_path, decoded, complete) in arrived {
-        let entry = match decoded {
-            Some(_)
-                if !complete
-                    && matches!(
-                        animations.entries.get(&arrived_path),
-                        Some(Entry::Ready(playing)) if playing.complete
-                    ) =>
-            {
-                // Every frame is already here; a late poster adds nothing.
-                continue;
-            }
-            Some(decoded) if !decoded.frames.is_empty() => {
-                let mut total = Duration::ZERO;
-                let frames: Vec<_> = decoded
-                    .frames
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (image, delay))| {
-                        total += delay;
-                        let name = format!("{}#{index}", arrived_path.display());
-                        (ctx.load_texture(name, image, TextureOptions::LINEAR), delay)
-                    })
-                    .collect();
-                let animating = complete && frames.len() > 1;
-                // Frames for a poster already playing, such as an audio
-                // sticker's whose sound started, keep its clock.
-                let started = match animations.entries.get(&arrived_path) {
-                    Some(Entry::Ready(old)) if old.animating => old.started,
-                    _ => Instant::now(),
-                };
-                Entry::Ready(Playing {
-                    frames,
-                    total: total.max(Duration::from_millis(50)),
-                    started,
-                    last_drawn: Instant::now(),
-                    last_played: Instant::now(),
-                    animating,
-                    played_in: 0,
-                    complete,
-                    upgrading: false,
-                })
-            }
-            _ => match animations.entries.get_mut(&arrived_path) {
-                // A poster whose other frames failed stays a still picture
-                // instead of asking again on every frame.
-                Some(Entry::Ready(playing)) => {
-                    playing.upgrading = false;
-                    playing.complete = true;
-                    continue;
-                }
-                _ => Entry::Failed,
-            },
-        };
-        animations.entries.insert(arrived_path, entry);
-    }
-    let now = Instant::now();
-    // Refresh the animation being drawn before the sweep: its own `frame` call
-    // is the only proof that it is on screen, and a sibling drawn later in this
-    // same pass has not had that chance yet.
-    if let Some(Entry::Ready(playing)) = animations.entries.get_mut(path) {
-        playing.last_drawn = now;
-    }
-    animations.idle.remove(path);
-    // Eviction is rate limited to one sweep per `IDLE` instead of running
-    // inside every `frame` call, and a sweep only marks what it finds idle.
-    // With vsync off and event-driven repaints a visible, paused animation can
-    // sit longer than `IDLE` without being drawn, so a sweep cannot tell "off
-    // screen" from "not visited yet in this pass": evicting either would
-    // re-decode media that is still on screen and flash the poster. The mark
-    // is cleared by the next `frame` call for the path, so only an animation
-    // that misses a whole sweep interval undrawn is evicted. That trades up to
-    // one extra `IDLE` of resident frames for a stable poster while the media
-    // is visible.
-    if animations
-        .last_sweep
-        .is_none_or(|last| now.duration_since(last) >= IDLE)
-    {
-        animations.last_sweep = Some(now);
-        let previously_idle = std::mem::take(&mut animations.idle);
-        let mut idle = HashSet::new();
-        animations.entries.retain(|entry_path, entry| match entry {
-            Entry::Ready(playing) if now.duration_since(playing.last_drawn) >= IDLE => {
-                if previously_idle.contains(entry_path) {
-                    false
-                } else {
-                    idle.insert(entry_path.clone());
-                    true
-                }
-            }
-            _ => true,
-        });
-        animations.idle = idle;
-        enforce_budget(&mut animations, path, now);
-    } else if uploaded {
-        // New frames can exceed the budget between sweeps.
-        enforce_budget(&mut animations, path, now);
-    }
-    match animations.entries.get_mut(path) {
-        Some(Entry::Ready(playing)) => {
-            let pass = ctx.cumulative_frame_nr();
-            if !animate {
-                if playing.played_in + 1 < pass {
-                    playing.animating = false;
-                }
-                return Frame::Ready(playing.frames[0].0.clone());
-            }
-            playing.played_in = pass;
-            playing.last_played = now;
-            if !playing.complete {
-                // Keep showing the poster while the other frames decode.
-                if !playing.upgrading {
-                    match start_decode(ctx, &inbox, path, true) {
-                        Start::Started => playing.upgrading = true,
-                        Start::Busy => {
-                            ctx.request_repaint_after(Duration::from_millis(150));
-                        }
-                        Start::Failed => playing.complete = true,
-                    }
-                }
-                return Frame::Ready(playing.frames[0].0.clone());
-            }
-            if !playing.animating {
-                playing.started = now;
-                playing.animating = true;
-            }
-            let elapsed = now.duration_since(playing.started);
-            let mut position =
-                Duration::from_nanos((elapsed.as_nanos() % playing.total.as_nanos()) as u64);
-            let mut chosen = 0;
-            let mut until_next = Duration::from_millis(40);
-            for (index, (_, delay)) in playing.frames.iter().enumerate() {
-                if position < *delay {
-                    chosen = index;
-                    until_next = *delay - position;
-                    break;
-                }
-                position -= *delay;
-            }
-            if playing.frames.len() > 1 {
-                // The frame shown follows the clock, so a stepped sticker or
-                // GIF skips frames rather than slowing down.
-                crate::motion::request_frame_after(ctx, until_next.max(Duration::from_millis(10)));
-            }
-            Frame::Ready(playing.frames[chosen].0.clone())
-        }
-        Some(Entry::Decoding) => Frame::Pending,
-        Some(Entry::Failed) => Frame::Unavailable,
-        None => match start_decode(ctx, &inbox, path, animate) {
-            Start::Started => {
-                animations
-                    .entries
-                    .insert(path.to_path_buf(), Entry::Decoding);
-                Frame::Pending
-            }
-            Start::Busy => {
-                // Retry shortly when all decoder slots are busy.
-                ctx.request_repaint_after(Duration::from_millis(150));
-                Frame::Pending
-            }
-            Start::Failed => {
-                animations.entries.insert(path.to_path_buf(), Entry::Failed);
-                Frame::Unavailable
-            }
-        },
-    }
-}
-
-impl Playing {
-    /// Keeps only the poster. The next play decodes the other frames again.
-    fn keep_poster(&mut self) {
-        self.total = self.frames[0].1;
-        self.frames.truncate(1);
-        self.complete = false;
-        self.upgrading = false;
-        self.animating = false;
-    }
-}
-
-/// Takes animations that stopped playing a few seconds ago back to their
-/// poster, those scrolled away included, which [`frame`] no longer sees.
-/// Called once per frame; asks for another when the next one is due.
-pub fn sweep(ctx: &egui::Context) {
-    sweep_scope(ctx, egui::Id::unique("default"));
-}
-
-/// [`sweep`] for what a [`frame_with_cache`] scope holds.
-pub fn sweep_scope(ctx: &egui::Context, scope: egui::Id) {
-    let now = Instant::now();
-    let cache = cache_for(ctx, scope);
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    let mut next: Option<Duration> = None;
-    for entry in animations.entries.values_mut() {
-        let Entry::Ready(playing) = entry else {
-            continue;
-        };
-        if !playing.complete || playing.frames.len() < 2 {
-            continue;
-        }
-        let left = LINGER.saturating_sub(now.duration_since(playing.last_played));
-        if left.is_zero() {
-            playing.keep_poster();
-        } else {
-            next = Some(next.map_or(left, |next| next.min(left)));
-        }
-    }
-    drop(animations);
-    if let Some(left) = next {
-        ctx.request_repaint_after(left);
-    }
-}
-
-/// Starts `path` over from its first frame now, its other frames too if
-/// they are still decoding, so an audio sticker's picture keeps time with
-/// its sound.
-pub fn restart(ctx: &egui::Context, path: &Path) {
-    let cache = cache(ctx);
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(Entry::Ready(playing)) = animations.entries.get_mut(path) {
-        playing.started = Instant::now();
-        playing.last_played = playing.started;
-        playing.animating = true;
-    }
-}
-
-/// Forgets what is known of `path`, a failure included, so the file there is
-/// decoded afresh the next time it is drawn.
-pub fn forget(ctx: &egui::Context, path: &Path) {
-    let cache = cache(ctx);
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    animations.entries.remove(path);
-    animations.idle.remove(path);
-}
-
-/// Drops everything a [`frame_with_cache`] scope holds. The idle sweep runs
-/// only inside `frame`, so a scope whose only caller stopped drawing would
-/// otherwise keep its textures. A decode still running delivers to the inbox
-/// and is dropped by the next call, which is why a closed view calls this on
-/// every pass. It takes two uncontended locks when there is nothing to drop.
-pub fn release(ctx: &egui::Context, scope: egui::Id) {
-    let cache = cache_for(ctx, scope);
-    let inbox = inbox_for(ctx, scope);
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    animations.entries.clear();
-    animations.idle.clear();
-    inbox.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
-}
-
-/// How many files a scope holds, with one placed there first when `seed`.
-#[cfg(test)]
-pub(crate) fn resident(ctx: &egui::Context, scope: egui::Id, seed: Option<&Path>) -> usize {
-    let cache = cache_for(ctx, scope);
-    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(path) = seed {
-        animations.entries.insert(path.to_path_buf(), Entry::Failed);
-    }
-    animations.entries.len()
-}
 
 /// Whether a decoder thread could be started.
 pub enum Start {
@@ -438,22 +52,37 @@ pub enum Start {
     Failed,
 }
 
-/// Decodes `path` on a thread, every frame when `all` and otherwise only the
-/// poster, and delivers the result to `inbox`.
-pub fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) -> Start {
-    if DECODING.load(std::sync::atomic::Ordering::Acquire) >= MAX_DECODERS {
-        return Start::Busy;
+/// Deliver to a caller-owned inbox and wake its event loop after unlocking it.
+pub fn start_decode_with(
+    inbox: &Inbox,
+    path: &Path,
+    all: bool,
+    wake: impl FnOnce() + Send + 'static,
+) -> Start {
+    use std::sync::atomic::Ordering;
+
+    let mut active = DECODING.load(Ordering::Acquire);
+    loop {
+        if active >= MAX_DECODERS {
+            return Start::Busy;
+        }
+        match DECODING.compare_exchange_weak(
+            active,
+            active + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(current) => active = current,
+        }
     }
-    DECODING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let slot = DecodeSlot;
     let file = path.to_path_buf();
-    let ctx = ctx.clone();
     let inbox = inbox.clone();
     let limit = if all { MAX_FRAMES } else { 1 };
     let spawned = std::thread::Builder::new()
         .name("animation-decode".into())
         .spawn(move || {
-            let _slot = slot;
             // Convert decoder panics to failed results.
             let decoded =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(&file, limit)))
@@ -463,7 +92,8 @@ pub fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) 
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push((file, decoded, all));
-            ctx.request_repaint();
+            drop(slot);
+            wake();
         });
     if spawned.is_err() {
         return Start::Failed;
@@ -471,7 +101,6 @@ pub fn start_decode(ctx: &egui::Context, inbox: &Inbox, path: &Path, all: bool) 
     Start::Started
 }
 
-/// MP4 playback is always available because H.264 decodes in-process.
 /// Whether a WebP file's header announces an animation, without decoding it.
 /// The format requires an animated file to start with a VP8X chunk whose
 /// flags carry the animation bit; the ANIM chunk itself can come after a
@@ -487,6 +116,7 @@ pub fn webp_moves(head: &[u8]) -> bool {
             .any(|window| window == b"ANIM")
 }
 
+/// MP4 playback is available through the built-in H.264 decoder.
 pub fn can_play_video() -> bool {
     true
 }
@@ -569,7 +199,7 @@ fn decode_still(path: &Path) -> Option<Decoded> {
     image.apply_orientation(orientation);
     let image = image.to_rgba8();
     Some(Decoded {
-        frames: vec![(to_color_image(&image), Duration::ZERO)],
+        frames: vec![(scaled_frame(image), Duration::ZERO)],
     })
 }
 
@@ -603,7 +233,7 @@ fn decode_gif(bytes: &[u8], limit: usize) -> Option<Decoded> {
         } else {
             image
         };
-        decoded.push((to_color_image(&image), delay));
+        decoded.push((scaled_frame(image), delay));
     }
     Some(Decoded { frames: decoded })
 }
@@ -632,7 +262,7 @@ fn decode_webp(path: &Path, limit: usize) -> Option<Decoded> {
         } else {
             image
         };
-        decoded.push((to_color_image(&image), Duration::from_millis(delay)));
+        decoded.push((scaled_frame(image), Duration::from_millis(delay)));
     }
     // A single frame is a still for the static-image path, unless the file
     // announces an animation: callers draw such a file only through this
@@ -644,21 +274,16 @@ fn decode_webp(path: &Path, limit: usize) -> Option<Decoded> {
     Some(Decoded { frames: decoded })
 }
 
-fn to_color_image(image: &image::RgbaImage) -> ColorImage {
-    let image = if image.width() > MAX_WIDTH {
-        let height = (image.height() * MAX_WIDTH / image.width()).max(1);
-        image::imageops::resize(
-            image,
-            MAX_WIDTH,
-            height,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        image.clone()
-    };
-    ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
+fn scaled_frame(image: image::RgbaImage) -> image::RgbaImage {
+    if image.width() <= MAX_WIDTH {
+        return image;
+    }
+    let height = (image.height() * MAX_WIDTH / image.width()).max(1);
+    image::imageops::resize(
+        &image,
+        MAX_WIDTH,
+        height,
+        image::imageops::FilterType::Triangle,
     )
 }
 
@@ -858,18 +483,7 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
     let frames = (track.frame_rate().round() as usize).clamp(1, 60);
     let picture = decode_mp4_from(std::io::Cursor::new(bytes), size, frames)
         .and_then(|decoded| decoded.frames.into_iter().last())
-        .and_then(|(frame, _)| {
-            let [frame_width, frame_height] = frame.resolution();
-            let rgb = frame
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let [r, g, b, _] = pixel.to_srgba_unmultiplied();
-                    [r, g, b]
-                })
-                .collect();
-            image::RgbImage::from_raw(frame_width as u32, frame_height as u32, rgb)
-        });
+        .map(|(frame, _)| image::DynamicImage::ImageRgba8(frame).into_rgb8());
     (width > 0 && height > 0).then_some(Poster {
         picture,
         width,
@@ -879,66 +493,16 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
 }
 
 /// Frame `index` of a video (or its last, if shorter), for demo posters.
-#[cfg(any(test, feature = "demo"))]
-pub(crate) fn video_frame(path: &Path, index: usize) -> Option<ColorImage> {
+#[cfg(test)]
+pub(crate) fn video_frame(path: &Path, index: usize) -> Option<image::RgbaImage> {
     decode_video(path, index + 1)?
         .frames
         .pop()
         .map(|(image, _)| image)
 }
 
-/// Trims animations until the resident frames fit the budget, sparing the
-/// one being drawn and any animation still playing on screen. Paused entries
-/// lose their decoded frames; unseen entries are evicted.
-fn enforce_budget(animations: &mut Animations, path: &Path, now: Instant) {
-    let mut resident: usize = animations
-        .entries
-        .values()
-        .map(|entry| match entry {
-            Entry::Ready(playing) => playing.frames.len(),
-            _ => 0,
-        })
-        .sum();
-    while resident > MAX_RESIDENT_FRAMES {
-        let victim = animations
-            .entries
-            .iter()
-            .filter(|(entry_path, entry)| {
-                entry_path.as_path() != path
-                    && matches!(entry, Entry::Ready(playing)
-                        if !playing.animating
-                            || now.duration_since(playing.last_drawn) >= VISIBLE)
-            })
-            .min_by_key(|(entry_path, entry)| match entry {
-                Entry::Ready(playing) => (
-                    u8::from(!animations.idle.contains(*entry_path)),
-                    u8::from(playing.animating),
-                    playing.last_drawn,
-                ),
-                _ => (1, 1, now),
-            })
-            .map(|(entry_path, _)| entry_path.clone());
-        let Some(victim) = victim else {
-            break;
-        };
-        match animations.entries.get_mut(&victim) {
-            Some(Entry::Ready(playing)) if !playing.animating && playing.frames.len() > 1 => {
-                resident -= playing.frames.len() - 1;
-                playing.keep_poster();
-            }
-            Some(Entry::Ready(playing)) => {
-                resident -= playing.frames.len();
-                animations.entries.remove(&victim);
-            }
-            _ => {
-                animations.entries.remove(&victim);
-            }
-        }
-    }
-}
-
 /// Converts and scales one decoded frame.
-fn frame_of(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<ColorImage> {
+fn frame_of(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::RgbaImage> {
     use openh264::formats::YUVSource;
 
     let (width, height) = yuv.dimensions();
@@ -960,7 +524,7 @@ fn frame_of(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<ColorImage> {
             image::imageops::FilterType::Triangle,
         )
     };
-    Some(to_color_image(&scaled))
+    Some(scaled)
 }
 
 /// Media time an MP4's edit list starts showing from, in track time units.
@@ -1062,7 +626,7 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
             break;
         }
         frames.push((
-            ColorImage::from_rgba_unmultiplied([out_width as usize, out_height as usize], &buffer),
+            image::RgbaImage::from_raw(out_width, out_height, buffer.clone())?,
             delay,
         ));
     }
@@ -1073,40 +637,6 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn clipped_animation_does_not_decode_or_schedule_frames() {
-        let ctx = egui::Context::default();
-        let path = std::path::Path::new("offscreen.gif");
-        let mut delay = Duration::ZERO;
-        for index in 0..4 {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    time: Some(index as f64),
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(200.0, 200.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    let rect =
-                        egui::Rect::from_min_size(egui::pos2(0.0, 1000.0), egui::vec2(50.0, 50.0));
-                    assert!(matches!(
-                        super::frame(ui, path, rect, true),
-                        super::Frame::Pending
-                    ));
-                },
-            );
-            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            output.textures_delta.clear();
-        }
-        assert!(super::cache(&ctx).0.lock().unwrap().entries.is_empty());
-        assert!(
-            delay > Duration::from_secs(1),
-            "offscreen media requested {delay:?}"
-        );
-    }
-
     use super::*;
 
     #[test]
@@ -1117,7 +647,7 @@ mod tests {
             image::RgbImage::from_pixel(64, 48, image::Rgb([80, 120, 180]))
                 .save(&path)
                 .unwrap();
-            assert_eq!(decode(&path, 1).unwrap().frames[0].0.resolution(), [64, 48]);
+            assert_eq!(decode(&path, 1).unwrap().frames[0].0.dimensions(), (64, 48));
         }
         let path = dir.path().join("animated.webp");
         let mut encoder = webp_animation::Encoder::new((64, 48)).unwrap();
@@ -1126,7 +656,7 @@ mod tests {
             encoder.add_frame(&frame, index as i32 * 100).unwrap();
         }
         std::fs::write(&path, &*encoder.finalize(200).unwrap()).unwrap();
-        assert_eq!(decode(&path, 1).unwrap().frames[0].0.resolution(), [64, 48]);
+        assert_eq!(decode(&path, 1).unwrap().frames[0].0.dimensions(), (64, 48));
     }
 
     /// Tall animated posters stay bounded while playback retains its previous resolution.
@@ -1142,12 +672,13 @@ mod tests {
         std::fs::write(&path, &*encoder.finalize(200).unwrap()).unwrap();
         let poster = decode(&path, 1).unwrap();
         assert_eq!(poster.frames.len(), 1);
-        let size = poster.frames[0].0.resolution();
+        let (w, h) = poster.frames[0].0.dimensions();
+        let size = [w as usize, h as usize];
         assert!(size.into_iter().all(|side| side <= MAX_WIDTH as usize));
         assert!((size[0] as f32 / size[1] as f32 - 320.0 / 4096.0).abs() < 0.005);
         let playback = decode(&path, MAX_FRAMES).unwrap();
         assert_eq!(playback.frames.len(), 2);
-        assert_eq!(playback.frames[0].0.resolution(), [320, 4096]);
+        assert_eq!(playback.frames[0].0.dimensions(), (320, 4096));
         assert_eq!(poster.frames[0].1, playback.frames[0].1);
     }
 
@@ -1187,11 +718,12 @@ mod tests {
     fn tall_gif_posters_bound_both_sides() {
         let bytes = gif_bytes(64, 2048, 2);
         let poster = decode_gif(&bytes, 1).unwrap();
-        let size = poster.frames[0].0.resolution();
+        let (w, h) = poster.frames[0].0.dimensions();
+        let size = [w as usize, h as usize];
         assert!(size.into_iter().all(|side| side <= MAX_WIDTH as usize));
         let playback = decode_gif(&bytes, MAX_FRAMES).unwrap();
         assert_eq!(playback.frames.len(), 2);
-        assert_eq!(playback.frames[0].0.resolution(), [64, 2048]);
+        assert_eq!(playback.frames[0].0.dimensions(), (64, 2048));
     }
 
     /// Only video containers reach ffmpeg, each with its demuxer pinned:
@@ -1297,12 +829,12 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let decoded = decode(&path, 1).unwrap();
         let poster = &decoded.frames[0].0;
-        assert_eq!(poster.resolution(), [160, 320]);
-        let top = poster.pixels()[80 * 160 + 80];
-        let bottom = poster.pixels()[240 * 160 + 80];
-        assert!(top.r() > 200 && top.b() < 30, "red rotates to the top");
+        assert_eq!(poster.dimensions(), (160, 320));
+        let top = poster[(80, 80)];
+        let bottom = poster[(80, 240)];
+        assert!(top[0] > 200 && top[2] < 30, "red rotates to the top");
         assert!(
-            bottom.b() > 200 && bottom.r() < 30,
+            bottom[2] > 200 && bottom[0] < 30,
             "blue rotates to the bottom"
         );
     }
@@ -1360,40 +892,20 @@ mod tests {
     }
 
     #[test]
-    fn downloaded_photos_have_small_idle_posters() {
+    fn downloaded_photos_have_small_posters() {
         let dir = tempfile::tempdir().unwrap();
-        let mut paths = Vec::new();
         for (extension, width, height) in [("jpg", 900, 300), ("png", 300, 900), ("webp", 900, 900)]
         {
             let path = dir.path().join(format!("photo.{extension}"));
             image::RgbImage::from_pixel(width, height, image::Rgb([80, 120, 180]))
                 .save(&path)
                 .unwrap();
-            paths.push(path);
+            let decoded = decode(&path, 1).expect("decoded poster");
+            assert_eq!(decoded.frames.len(), 1);
+            let (picture, _) = &decoded.frames[0];
+            assert!(picture.width().max(picture.height()) <= MAX_WIDTH);
         }
-        let ctx = egui::Context::default();
-        settle(&ctx, &paths, false);
-        for shown in draw_all(&ctx, &paths, false) {
-            let Frame::Ready(texture) = shown else {
-                panic!("a photo poster")
-            };
-            assert!(
-                texture
-                    .resolution()
-                    .into_iter()
-                    .all(|side| side <= MAX_WIDTH as usize)
-            );
-        }
-        let cache = cache(&ctx);
-        let cached = cache.0.lock().unwrap();
-        for path in &paths {
-            let Some(Entry::Ready(playing)) = cached.entries.get(path) else {
-                panic!("cached poster")
-            };
-            assert_eq!(playing.frames.len(), 1);
-            assert!(!playing.animating, "a thumbnail never starts playback");
-        }
-        assert!(decode_still(&dir.path().join("missing.jpg")).is_none());
+        assert!(decode(&dir.path().join("missing.jpg"), 1).is_none());
     }
 
     /// A video being sent gets its picture, size, and length from its bytes.
@@ -1465,10 +977,10 @@ mod tests {
         let decoded = decode(&path, MAX_FRAMES).expect("decodes");
         assert_eq!(decoded.frames.len(), 2);
         let second = &decoded.frames[1].0;
-        let old = second.pixels()[8 * second.width() + 8];
-        assert_eq!(old.a(), 0, "the first frame's square is gone: {old:?}");
-        let new = second.pixels()[48 * second.width() + 48];
-        assert!(new.a() > 200, "the second frame's square shows: {new:?}");
+        let old = second[(8, 8)];
+        assert_eq!(old[3], 0, "the first frame's square is gone: {old:?}");
+        let new = second[(48, 48)];
+        assert!(new[3] > 200, "the second frame's square shows: {new:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1549,7 +1061,7 @@ mod tests {
         );
         assert!(matches!(last, 100 | 300), "{last}");
         assert_eq!(decoded.frames.len(), 15);
-        assert_eq!(decoded.frames[0].0.resolution(), [64, 48]);
+        assert_eq!(decoded.frames[0].0.dimensions(), (64, 48));
         let total: Duration = decoded.frames.iter().map(|(_, delay)| *delay).sum();
         assert_eq!(total.as_millis(), 2700 + last, "the whole loop plays");
         let _ = std::fs::remove_dir_all(dir);
@@ -1622,554 +1134,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn a_paused_animation_stays_idle_and_restarts_at_the_first_frame() {
-        let ctx = egui::Context::default();
-        let path = PathBuf::from("paused.gif");
-        let frames = [egui::Color32::WHITE, egui::Color32::BLACK]
-            .into_iter()
-            .enumerate()
-            .map(|(index, color)| {
-                (
-                    ctx.load_texture(
-                        format!("paused-frame-{index}"),
-                        ColorImage::new([1, 1], vec![color]),
-                        TextureOptions::LINEAR,
-                    ),
-                    Duration::from_secs(60),
-                )
-            })
-            .collect::<Vec<_>>();
-        let first = frames[0].0.id();
-        cache(&ctx)
-            .0
-            .lock()
-            .expect("animation cache")
-            .entries
-            .insert(
-                path.clone(),
-                Entry::Ready(Playing {
-                    frames,
-                    total: Duration::from_secs(120),
-                    // Without a playback-state reset, the next animated pass
-                    // would land halfway through the second frame.
-                    started: Instant::now() - Duration::from_secs(90),
-                    last_drawn: Instant::now(),
-                    last_played: Instant::now(),
-                    animating: false,
-                    played_in: 0,
-                    complete: true,
-                    upgrading: false,
-                }),
-            );
-        // Settle texture uploads before checking the paused frame itself.
-        for _ in 0..3 {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-            output.textures_delta.clear();
-        }
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(frame(ui, &path, rect, false), Frame::Ready(_)));
-            },
-        );
-        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        output.textures_delta.clear();
-        assert!(
-            delay > Duration::from_secs(1),
-            "a paused frame requested another repaint after {delay:?}"
-        );
-
-        let mut resumed = None;
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-            if let Frame::Ready(texture) = frame(ui, &path, rect, true) {
-                resumed = Some(texture.id());
-            }
-        });
-        output.textures_delta.clear();
-        assert_eq!(resumed, Some(first));
-    }
-
-    #[test]
-    fn a_visible_animation_is_not_evicted_or_redecoded_while_idle() {
-        let ctx = egui::Context::default();
-        let path = PathBuf::from("idle-visible.gif");
-        let frames = [egui::Color32::WHITE, egui::Color32::BLACK]
-            .into_iter()
-            .enumerate()
-            .map(|(index, color)| {
-                (
-                    ctx.load_texture(
-                        format!("idle-visible-frame-{index}"),
-                        ColorImage::new([1, 1], vec![color]),
-                        TextureOptions::LINEAR,
-                    ),
-                    Duration::from_secs(60),
-                )
-            })
-            .collect::<Vec<_>>();
-        let first = frames[0].0.id();
-        cache(&ctx)
-            .0
-            .lock()
-            .expect("animation cache")
-            .entries
-            .insert(
-                path.clone(),
-                Entry::Ready(Playing {
-                    frames,
-                    total: Duration::from_secs(120),
-                    started: Instant::now(),
-                    // A visible animation whose last draw was long ago: with
-                    // event-driven repaints it can go this long without a frame.
-                    last_drawn: Instant::now() - IDLE - Duration::from_secs(10),
-                    last_played: Instant::now(),
-                    animating: false,
-                    played_in: 0,
-                    complete: true,
-                    upgrading: false,
-                }),
-            );
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(frame(ui, &path, rect, false), Frame::Ready(_)));
-            },
-        );
-        output.textures_delta.clear();
-        // Still decoded, same first frame: not evicted, not re-decoded.
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        let entries = &animations.entries;
-        let Entry::Ready(playing) = entries.get(&path).expect("still cached") else {
-            panic!("the visible animation was evicted");
-        };
-        assert_eq!(playing.frames[0].0.id(), first);
-    }
-
-    #[test]
-    fn a_stopped_animation_goes_back_to_its_poster() {
-        let ctx = egui::Context::default();
-        let played = |name: &str, last_played: Instant| {
-            let frames = (0..2)
-                .map(|index| {
-                    (
-                        ctx.load_texture(
-                            format!("{name}-{index}"),
-                            ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
-                            TextureOptions::LINEAR,
-                        ),
-                        Duration::from_millis(100),
-                    )
-                })
-                .collect();
-            Entry::Ready(Playing {
-                frames,
-                total: Duration::from_millis(200),
-                started: last_played,
-                last_drawn: Instant::now(),
-                last_played,
-                animating: true,
-                played_in: 0,
-                complete: true,
-                upgrading: false,
-            })
-        };
-        let (stopped, recent) = (Path::new("stopped.webp"), Path::new("recent.webp"));
-        let scope = egui::Id::unique("a picker");
-        let store = cache_for(&ctx, scope);
-        {
-            let mut animations = store.0.lock().expect("animation cache");
-            let long_ago = Instant::now() - LINGER;
-            animations
-                .entries
-                .insert(stopped.into(), played("stopped", long_ago));
-            animations
-                .entries
-                .insert(recent.into(), played("recent", Instant::now()));
-        }
-        sweep_scope(&ctx, scope);
-        let animations = store.0.lock().expect("animation cache");
-        let Some(Entry::Ready(poster)) = animations.entries.get(stopped) else {
-            panic!("the stopped animation lost its poster");
-        };
-        assert_eq!(poster.frames.len(), 1);
-        assert!(!poster.complete, "the next play decodes the frames again");
-        let Some(Entry::Ready(kept)) = animations.entries.get(recent) else {
-            panic!("the recent animation went");
-        };
-        assert_eq!(kept.frames.len(), 2, "one that just played keeps them");
-    }
-
-    #[test]
-    fn an_unseen_animation_is_evicted_after_idle() {
-        let ctx = egui::Context::default();
-        let stale = PathBuf::from("stale.gif");
-        let fresh = PathBuf::from("fresh.gif");
-        let frames = |name: &str| {
-            [egui::Color32::WHITE, egui::Color32::BLACK]
-                .into_iter()
-                .enumerate()
-                .map(|(index, color)| {
-                    (
-                        ctx.load_texture(
-                            format!("{name}-frame-{index}"),
-                            ColorImage::new([1, 1], vec![color]),
-                            TextureOptions::LINEAR,
-                        ),
-                        Duration::from_secs(60),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        cache(&ctx)
-            .0
-            .lock()
-            .expect("animation cache")
-            .entries
-            .insert(
-                stale.clone(),
-                Entry::Ready(Playing {
-                    frames: frames("stale"),
-                    total: Duration::from_secs(120),
-                    started: Instant::now(),
-                    last_drawn: Instant::now() - IDLE - Duration::from_secs(10),
-                    last_played: Instant::now(),
-                    animating: false,
-                    played_in: 0,
-                    complete: true,
-                    upgrading: false,
-                }),
-            );
-        cache(&ctx)
-            .0
-            .lock()
-            .expect("animation cache")
-            .entries
-            .insert(
-                fresh.clone(),
-                Entry::Ready(Playing {
-                    frames: frames("fresh"),
-                    total: Duration::from_secs(120),
-                    started: Instant::now(),
-                    last_drawn: Instant::now(),
-                    last_played: Instant::now(),
-                    animating: false,
-                    played_in: 0,
-                    complete: true,
-                    upgrading: false,
-                }),
-            );
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(frame(ui, &fresh, rect, false), Frame::Ready(_)));
-            },
-        );
-        output.textures_delta.clear();
-        // A sweep cannot tell an animation that is off screen from one that has
-        // not had its `frame` call yet in this pass, so it only marks what it
-        // finds idle.
-        {
-            let store = cache(&ctx);
-            let animations = store.0.lock().expect("animation cache");
-            assert!(
-                animations.entries.contains_key(&stale),
-                "the first sweep only marks the unseen animation"
-            );
-            assert!(
-                animations.idle.contains(&stale),
-                "the unseen path is marked"
-            );
-        }
-        // A whole sweep later it is still undrawn, so it is evicted.
-        {
-            let store = cache(&ctx);
-            let mut animations = store.0.lock().expect("animation cache");
-            animations.last_sweep = Some(Instant::now() - IDLE - Duration::from_secs(10));
-            let Entry::Ready(playing) = animations
-                .entries
-                .get_mut(&stale)
-                .expect("the marked animation is still cached")
-            else {
-                panic!("the unseen animation was evicted before its second sweep");
-            };
-            playing.last_drawn = Instant::now() - IDLE - Duration::from_secs(20);
-        }
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(frame(ui, &fresh, rect, false), Frame::Ready(_)));
-            },
-        );
-        output.textures_delta.clear();
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        assert!(
-            animations.entries.contains_key(&fresh),
-            "the drawn animation stays"
-        );
-        assert!(
-            !animations.entries.contains_key(&stale),
-            "an unseen animation must be evicted once it misses a sweep"
-        );
-    }
-
-    #[test]
-    fn frames_arriving_between_sweeps_still_respect_the_budget() {
-        let ctx = egui::Context::default();
-        let old = PathBuf::from("old.gif");
-        let new = PathBuf::from("new.gif");
-        let count = MAX_RESIDENT_FRAMES / 2 + 1;
-        let frames: Vec<_> = (0..count)
-            .map(|index| {
-                (
-                    ctx.load_texture(
-                        format!("old-frame-{index}"),
-                        ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
-                        TextureOptions::LINEAR,
-                    ),
-                    Duration::from_millis(50),
-                )
-            })
-            .collect();
-        {
-            let store = cache(&ctx);
-            let mut animations = store.0.lock().expect("animation cache");
-            animations.entries.insert(
-                old.clone(),
-                Entry::Ready(Playing {
-                    frames,
-                    total: Duration::from_secs(10),
-                    started: Instant::now(),
-                    last_drawn: Instant::now() - Duration::from_secs(1),
-                    last_played: Instant::now(),
-                    animating: false,
-                    played_in: 0,
-                    complete: true,
-                    upgrading: false,
-                }),
-            );
-            // No sweep is due during this frame.
-            animations.last_sweep = Some(Instant::now());
-        }
-        inbox(&ctx).0.lock().expect("inbox").push((
-            new.clone(),
-            Some(Decoded {
-                frames: (0..count)
-                    .map(|_| {
-                        (
-                            ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
-                            Duration::from_millis(50),
-                        )
-                    })
-                    .collect(),
-            }),
-            true,
-        ));
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(frame(ui, &new, rect, false), Frame::Ready(_)));
-            },
-        );
-        output.textures_delta.clear();
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        assert!(
-            animations.entries.contains_key(&new),
-            "the drawn animation stays"
-        );
-        // The old animation was drawn a second ago and may still be on
-        // screen, so it keeps its poster instead of flashing a placeholder.
-        let Some(Entry::Ready(old)) = animations.entries.get(&old) else {
-            panic!("a recently drawn animation keeps its poster");
-        };
-        assert_eq!(old.frames.len(), 1);
-        assert!(!old.complete, "it decodes again when it next plays");
-    }
-
-    #[test]
-    fn a_visible_playing_animation_keeps_its_frames_past_the_budget() {
-        let ctx = egui::Context::default();
-        let old = PathBuf::from("visible-old.gif");
-        let new = PathBuf::from("visible-new.gif");
-        let count = MAX_RESIDENT_FRAMES / 2 + 1;
-        let old_frames: Vec<_> = (0..count)
-            .map(|index| {
-                (
-                    ctx.load_texture(
-                        format!("visible-old-{index}"),
-                        ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
-                        TextureOptions::LINEAR,
-                    ),
-                    Duration::from_millis(50),
-                )
-            })
-            .collect();
-        {
-            let store = cache(&ctx);
-            let mut animations = store.0.lock().expect("animation cache");
-            animations.entries.insert(
-                old.clone(),
-                Entry::Ready(Playing {
-                    frames: old_frames,
-                    total: Duration::from_secs(10),
-                    started: Instant::now(),
-                    last_drawn: Instant::now(),
-                    last_played: Instant::now(),
-                    animating: true,
-                    played_in: 0,
-                    complete: true,
-                    upgrading: false,
-                }),
-            );
-            // No sweep is due during this frame.
-            animations.last_sweep = Some(Instant::now());
-        }
-        inbox(&ctx).0.lock().expect("inbox").push((
-            new.clone(),
-            Some(Decoded {
-                frames: (0..count)
-                    .map(|_| {
-                        (
-                            ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
-                            Duration::from_millis(50),
-                        )
-                    })
-                    .collect(),
-            }),
-            true,
-        ));
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(frame(ui, &new, rect, true), Frame::Ready(_)));
-            },
-        );
-        output.textures_delta.clear();
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        for path in [&old, &new] {
-            let Some(Entry::Ready(playing)) = animations.entries.get(path) else {
-                panic!("{} is not resident", path.display());
-            };
-            assert_eq!(
-                playing.frames.len(),
-                count,
-                "a playing animation on screen keeps every frame"
-            );
-        }
-        assert!(
-            animations
-                .entries
-                .values()
-                .map(|entry| match entry {
-                    Entry::Ready(playing) => playing.frames.len(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-                > MAX_RESIDENT_FRAMES,
-            "the budget gives way to what is on screen"
-        );
-    }
-
-    /// Releasing a scope frees its textures and anything still to upload,
-    /// and leaves the shared cache alone.
-    #[test]
-    fn releasing_a_scope_drops_its_frames_and_only_its_own() {
-        let ctx = egui::Context::default();
-        let scope = egui::Id::unique("released");
-        let default = egui::Id::unique("default");
-        let decoded = || Decoded {
-            frames: vec![(
-                ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
-                Duration::from_millis(50),
-            )],
-        };
-        let path = PathBuf::from("released.gif");
-        for id in [scope, default] {
-            let delivery = (path.clone(), Some(decoded()), true);
-            inbox_for(&ctx, id).0.lock().unwrap().push(delivery);
-        }
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(
-                    frame_with_cache(ui, &path, rect, true, scope),
-                    Frame::Ready(_)
-                ));
-                assert!(matches!(frame(ui, &path, rect, true), Frame::Ready(_)));
-            },
-        );
-        output.textures_delta.clear();
-        let resident = |id| cache_for(&ctx, id).0.lock().unwrap().entries.len();
-        assert_eq!((resident(scope), resident(default)), (1, 1));
-
-        let late = (path.clone(), Some(decoded()), true);
-        inbox_for(&ctx, scope).0.lock().unwrap().push(late);
-        release(&ctx, scope);
-        assert_eq!((resident(scope), resident(default)), (0, 1));
-        assert!(inbox_for(&ctx, scope).0.lock().unwrap().is_empty());
-    }
-
     /// WhatsApp stickers can carry their EXIF metadata ahead of the animation.
     #[test]
     fn a_sticker_with_metadata_before_its_frames_still_plays() {
@@ -2223,304 +1187,33 @@ mod tests {
     }
 
     /// Draws `paths` side by side, on screen, returning what each showed.
-    fn draw_all(ctx: &egui::Context, paths: &[PathBuf], animate: bool) -> Vec<Frame> {
-        let mut shown = Vec::new();
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(800.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                ui.horizontal(|ui| {
-                    for path in paths {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-                        shown.push(frame(ui, path, rect, animate));
-                    }
-                });
-            },
-        );
-        output.textures_delta.clear();
-        shown
-    }
-
-    /// A sticker playing in one place keeps playing while the same file is
-    /// drawn paused elsewhere in the same pass, as a chat bubble is behind the
-    /// sticker viewer.
     #[test]
-    fn a_paused_copy_does_not_hold_a_playing_one_on_its_first_frame() {
-        let dir = tempfile::tempdir().expect("temp");
-        let path = animated_webp(dir.path(), "shared.webp", 4);
-        let ctx = egui::Context::default();
-        let pass = || {
-            let mut playing = None;
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 200.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.horizontal(|ui| {
-                        let (bubble, _) =
-                            ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-                        let _ = frame(ui, &path, bubble, false);
-                        let (viewer, _) =
-                            ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-                        if let Frame::Ready(texture) = frame(ui, &path, viewer, true) {
-                            playing = Some(texture.id());
-                        }
-                    });
-                },
-            );
-            output.textures_delta.clear();
-            playing
-        };
-        let mut seen = HashSet::new();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while seen.len() < 3 && Instant::now() < deadline {
-            seen.extend(pass());
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        assert!(seen.len() >= 3, "the viewer showed {} frames", seen.len());
-    }
-
-    /// Draws until every path shows a frame, or panics after a few seconds.
-    fn settle(ctx: &egui::Context, paths: &[PathBuf], animate: bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !draw_all(ctx, paths, animate)
-            .iter()
-            .all(|shown| matches!(shown, Frame::Ready(_)))
-        {
-            assert!(Instant::now() < deadline, "the animations never settled");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
-    fn paused_stickers_beyond_the_frame_budget_stay_on_screen() {
-        // A sticker picker full of animated stickers holds more frames than
-        // the budget. Fully decoded, each arrival evicted a tile still on
-        // screen, which decoded again and evicted another: tiles flickered
-        // between the sticker and its placeholder for as long as the picker
-        // stayed open (#165).
-        let dir = std::env::temp_dir().join(format!("cosmiczap-budget-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let per_file = 80;
-        let paths: Vec<_> = (0..MAX_RESIDENT_FRAMES / per_file as usize + 2)
-            .map(|index| animated_webp(&dir, &format!("tile-{index}.webp"), per_file))
-            .collect();
-        let ctx = egui::Context::default();
-        settle(&ctx, &paths, false);
-        for _ in 0..30 {
-            let shown = draw_all(&ctx, &paths, false);
-            assert!(
-                shown.iter().all(|shown| matches!(shown, Frame::Ready(_))),
-                "a visible paused sticker fell back to its placeholder"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        for path in &paths {
-            let Some(Entry::Ready(playing)) = animations.entries.get(path) else {
-                panic!("{} is not resident", path.display());
-            };
-            assert_eq!(playing.frames.len(), 1, "a paused sticker holds its poster");
-        }
-        drop(animations);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_poster_plays_every_frame_without_a_placeholder_in_between() {
-        let dir = std::env::temp_dir().join(format!("cosmiczap-poster-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let paths = vec![animated_webp(&dir, "hover.webp", 3)];
-        let ctx = egui::Context::default();
-        settle(&ctx, &paths, false);
-        let poster = match &draw_all(&ctx, &paths, false)[0] {
-            Frame::Ready(texture) => texture.id(),
-            _ => panic!("the poster is resident"),
-        };
-        // Hovering shows the poster until the other frames arrive.
-        let deadline = Instant::now() + Duration::from_secs(20);
+    fn decoding_delivers_straight_alpha_pixels_before_waking_the_frontend() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("poster.png");
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([180, 90, 40, 128]))
+            .save(&path)
+            .unwrap();
+        let inbox = Inbox::default();
+        let (send, receive) = std::sync::mpsc::channel();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let shown = draw_all(&ctx, &paths, true);
-            let Frame::Ready(texture) = &shown[0] else {
-                panic!("playing a poster showed a placeholder");
-            };
-            let complete = matches!(
-                cache(&ctx).0.lock().expect("cache").entries.get(&paths[0]),
-                Some(Entry::Ready(playing)) if playing.complete
-            );
-            if complete {
-                break;
+            let send = send.clone();
+            match start_decode_with(&inbox, &path, false, move || {
+                let _ = send.send(());
+            }) {
+                Start::Started => break,
+                Start::Busy if std::time::Instant::now() < deadline => std::thread::yield_now(),
+                _ => panic!("the poster could not start decoding"),
             }
-            assert_eq!(texture.id(), poster);
-            assert!(Instant::now() < deadline, "the other frames never arrived");
-            std::thread::sleep(Duration::from_millis(10));
         }
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        let Some(Entry::Ready(playing)) = animations.entries.get(&paths[0]) else {
-            panic!("the animation is resident");
-        };
-        assert_eq!(playing.frames.len(), 3);
-        drop(animations);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// An audio sticker's sound can start over its poster. The other frames
-    /// arrive later and must pick up where the sound already is.
-    #[test]
-    fn frames_arriving_after_a_restart_keep_time_from_the_restart() {
-        let ctx = egui::Context::default();
-        let path = PathBuf::from("sounding.webp");
-        let still = |color| ColorImage::new([1, 1], vec![color]);
-        let deliver = |frames, complete| {
-            let delivery = (path.clone(), Some(Decoded { frames }), complete);
-            inbox(&ctx).0.lock().unwrap().push(delivery);
-        };
-        let draw = |animate| {
-            let mut shown = None;
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(200.0, 200.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                    if let Frame::Ready(texture) = frame(ui, &path, rect, animate) {
-                        shown = Some(texture.id());
-                    }
-                },
-            );
-            output.textures_delta.clear();
-            shown
-        };
-        deliver(
-            vec![(still(egui::Color32::WHITE), Duration::from_millis(50))],
-            false,
-        );
-        assert!(draw(false).is_some(), "the poster is resident");
-        restart(&ctx, &path);
-        std::thread::sleep(Duration::from_millis(100));
-        deliver(
-            vec![
-                (still(egui::Color32::WHITE), Duration::from_millis(50)),
-                (still(egui::Color32::BLACK), Duration::from_secs(60)),
-            ],
-            true,
-        );
-        let shown = draw(true);
-        let second = match cache(&ctx).0.lock().unwrap().entries.get(&path) {
-            Some(Entry::Ready(playing)) => playing.frames[1].0.id(),
-            _ => panic!("the animation is resident"),
-        };
-        assert_eq!(shown, Some(second), "the picture keeps time with the sound");
-    }
-
-    #[test]
-    fn a_sibling_drawn_in_the_same_pass_survives_the_sweep() {
-        // Two paused animations that are both on screen and both past `IDLE`,
-        // the state an event-driven repaint wakes up in. The first item's
-        // `frame` call runs the sweep and must not evict the second before that
-        // item's own call in this pass, which would re-decode it and flash the
-        // poster: exactly the flicker this module avoids.
-        let ctx = egui::Context::default();
-        let first_path = PathBuf::from("sibling-first.gif");
-        let second_path = PathBuf::from("sibling-second.gif");
-        let frames = |name: &str| {
-            [egui::Color32::WHITE, egui::Color32::BLACK]
-                .into_iter()
-                .enumerate()
-                .map(|(index, color)| {
-                    (
-                        ctx.load_texture(
-                            format!("{name}-frame-{index}"),
-                            ColorImage::new([1, 1], vec![color]),
-                            TextureOptions::LINEAR,
-                        ),
-                        Duration::from_secs(60),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut first_textures = Vec::new();
-        for (name, path) in [("first", &first_path), ("second", &second_path)] {
-            let playing_frames = frames(name);
-            first_textures.push(playing_frames[0].0.id());
-            cache(&ctx)
-                .0
-                .lock()
-                .expect("animation cache")
-                .entries
-                .insert(
-                    path.clone(),
-                    Entry::Ready(Playing {
-                        frames: playing_frames,
-                        total: Duration::from_secs(120),
-                        started: Instant::now(),
-                        last_drawn: Instant::now() - IDLE - Duration::from_secs(10),
-                        last_played: Instant::now(),
-                        animating: false,
-                        played_in: 0,
-                        complete: true,
-                        upgrading: false,
-                    }),
-                );
-        }
-        // The next `frame` call is due to sweep.
-        cache(&ctx).0.lock().expect("animation cache").last_sweep =
-            Some(Instant::now() - IDLE - Duration::from_secs(10));
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(200.0, 200.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(
-                    frame(ui, &first_path, rect, false),
-                    Frame::Ready(_)
-                ));
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(50.0, 50.0), egui::Sense::hover());
-                assert!(matches!(
-                    frame(ui, &second_path, rect, false),
-                    Frame::Ready(_)
-                ));
-            },
-        );
-        output.textures_delta.clear();
-        let store = cache(&ctx);
-        let animations = store.0.lock().expect("animation cache");
-        let Entry::Ready(second) = animations
-            .entries
-            .get(&second_path)
-            .expect("the sibling survives the sweep the first draw triggered")
-        else {
-            panic!("the second animation was evicted before its own frame call");
-        };
-        assert_eq!(
-            second.frames[0].0.id(),
-            first_textures[1],
-            "the sibling keeps its decoded frames instead of re-decoding"
-        );
+        receive.recv_timeout(Duration::from_secs(5)).expect("woken");
+        let mut delivered = inbox.0.lock().unwrap();
+        let (source, decoded, all_frames) = delivered.pop().expect("delivered before wake");
+        assert_eq!(source, path);
+        assert!(!all_frames);
+        let decoded = decoded.expect("poster");
+        assert_eq!(decoded.frames[0].0.get_pixel(0, 0).0, [180, 90, 40, 128]);
     }
 }
 
@@ -2536,17 +1229,17 @@ mod probe {
         let Some(path) = std::env::var_os("COSMICZAP_MP4_PROBE") else {
             return;
         };
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let decoded = decode_mp4(Path::new(&path), MAX_FRAMES).expect("decodes in-process");
         eprintln!(
             "{} frames of {:?}, first delay {:?}, in {:?}",
             decoded.frames.len(),
-            decoded.frames[0].0.resolution(),
+            decoded.frames[0].0.dimensions(),
             decoded.frames[0].1,
             started.elapsed()
         );
         assert!(!decoded.frames.is_empty());
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let bytes = std::fs::read(&path).expect("the file");
         let poster = poster(&bytes).expect("its size and length");
         eprintln!(

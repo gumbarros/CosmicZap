@@ -168,56 +168,6 @@ fn open_link(link: &str, token: Option<&str>) {
 
 /// Opens the window's web links through the Windows shell.
 ///
-/// eframe hands `ctx.open_url` to the `webbrowser` crate, which on Windows
-/// starts the default browser's registered command itself and puts the address
-/// where that command says `%1`. The command of a packaged browser such as
-/// DuckDuckGo has no such place, because Windows passes it the address another
-/// way, so the browser opened on its start page (#1497). This takes every
-/// `OpenUrl` out of the frame's output before eframe sees it and asks the
-/// shell to open the address, which works for both kinds.
-#[cfg(target_os = "windows")]
-pub struct SystemLinks {
-    open: fn(Vec<String>),
-}
-
-#[cfg(target_os = "windows")]
-impl Default for SystemLinks {
-    fn default() -> Self {
-        Self {
-            open: |links| {
-                // The shell can take a moment to start a browser.
-                std::thread::spawn(move || windows_links::open(&links));
-            },
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl egui::plugin::Plugin for SystemLinks {
-    fn debug_name(&self) -> &'static str {
-        "cosmiczap-links"
-    }
-
-    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
-        let mut links = Vec::new();
-        output.platform_output.commands.retain(|command| {
-            let egui::OutputCommand::OpenUrl(link) = command else {
-                return true;
-            };
-            // The shell would start a program or open a file just as well, so
-            // it is only ever given a web or mail address.
-            match crate::safety::external_url(&link.url) {
-                Some(url) => links.push(url),
-                None => log::warn!("a link that is no web or mail address was not opened"),
-            }
-            false
-        });
-        if !links.is_empty() {
-            (self.open)(links);
-        }
-    }
-}
-
 #[cfg(target_os = "windows")]
 mod windows_links {
     use windows::Win32::System::Com::{
@@ -347,7 +297,20 @@ pub fn open_web(link: &str) -> std::io::Result<()> {
             .spawn(move || open_link(&link, None))?;
         Ok(())
     }
-    #[cfg(any(not(unix), target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let link = crate::safety::external_url(link).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected a web or mail address",
+            )
+        })?;
+        std::thread::Builder::new()
+            .name("open-link".into())
+            .spawn(move || windows_links::open(&[link]))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
     open::that_detached(link)
 }
 
@@ -418,42 +381,6 @@ mod tests {
             file_uri(Path::new("/home/José Ω/a#b%c.log")),
             "file:///home/Jos%C3%A9%20%CE%A9/a%23b%25c.log"
         );
-    }
-
-    /// #1497: eframe never sees a link, and the shell never sees anything but
-    /// a web or mail address.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn links_open_through_the_shell_instead_of_eframe() {
-        static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        let ctx = egui::Context::default();
-        ctx.add_plugin(SystemLinks {
-            open: |links| OPENED.lock().unwrap().extend(links),
-        });
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            for url in [
-                "https://example.invalid/a?b=c&d=%25",
-                "file:///C:/Windows/System32/calc.exe",
-                r"C:\Windows\System32\calc.exe",
-                "ms-settings:",
-                "mailto:ada@example.invalid",
-            ] {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-            }
-            ui.ctx().copy_text("kept".into());
-        });
-        output.textures_delta.clear();
-        assert_eq!(
-            *OPENED.lock().unwrap(),
-            [
-                "https://example.invalid/a?b=c&d=%25",
-                "mailto:ada@example.invalid"
-            ]
-        );
-        assert!(matches!(
-            output.platform_output.commands.as_slice(),
-            [egui::OutputCommand::CopyText(text)] if text == "kept"
-        ));
     }
 
     /// A launcher's exit status decides: a failure is reported, a success

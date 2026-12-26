@@ -335,9 +335,9 @@ impl WallpaperColor {
 
     /// The colour drawn under `palette`: [`Self::Theme`] is its chat colour,
     /// read at draw time so a theme switch or Omarchy reload shows at once.
-    pub fn color32(self, palette: &crate::theme::Palette) -> egui::Color32 {
+    pub fn color32(self, palette: &crate::theme::Palette) -> crate::theme::Color32 {
         match self.rgb() {
-            Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
+            Some([r, g, b]) => crate::theme::Color32::from_rgb(r, g, b),
             None => palette.chat,
         }
     }
@@ -452,13 +452,13 @@ pub struct Settings {
     pub custom_theme: Option<String>,
     #[serde(
         default,
-        deserialize_with = "fastframe_theme::read_cached_theme",
+        deserialize_with = "crate::theme::palettes::read_cached_theme",
         skip_serializing_if = "Option::is_none"
     )]
     pub custom_theme_cache: Option<crate::theme::CustomTheme>,
     #[serde(
         default,
-        deserialize_with = "fastframe_theme::read_cached_theme",
+        deserialize_with = "crate::theme::palettes::read_cached_theme",
         skip_serializing_if = "Option::is_none"
     )]
     pub system_theme_cache: Option<crate::theme::CustomTheme>,
@@ -468,7 +468,7 @@ pub struct Settings {
     /// release).
     #[serde(default, skip_serializing)]
     pub theme_written: Written,
-    /// egui zoom factor.
+    /// Interface zoom factor.
     pub zoom: f32,
     pub sidebar_width: f32,
     /// Width of the search pane beside the open chat.
@@ -572,7 +572,7 @@ pub struct Settings {
     /// How long CosmicZap may go unused before the app lock locks it.
     pub app_lock_after: AutoLock,
     /// Last window width in logical pixels (points at zoom 1), remembered
-    /// across restarts; see [`fastframe_shell::window::Geometry`]. `None`
+    /// across restarts. `None`
     /// uses the default size.
     pub window_width: Option<f32>,
     /// Last window height in logical pixels. See [`Self::window_width`].
@@ -783,6 +783,54 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("COSMICZAP_GIPHY_
     _ => option_env!("FASTSAPP_GIPHY_KEY"),
 };
 
+/// Saved window geometry in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowGeometry {
+    pub size: Option<[f32; 2]>,
+    pub position: Option<[f32; 2]>,
+    pub maximized: bool,
+}
+
+impl WindowGeometry {
+    pub(crate) fn remember(
+        &mut self,
+        size: Option<[f32; 2]>,
+        position: Option<[f32; 2]>,
+        maximized: Option<bool>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(maximized) = maximized {
+            changed = self.maximized != maximized;
+            self.maximized = maximized;
+            if maximized {
+                return changed;
+            }
+        }
+        if let Some(size) = size.filter(|size| valid_window_size(*size))
+            && geometry_changed(self.size, size)
+        {
+            self.size = Some(size);
+            changed = true;
+        }
+        if let Some(position) =
+            position.filter(|point| point.iter().all(|value| value.abs() <= 32_768.0))
+            && geometry_changed(self.position, position)
+        {
+            self.position = Some(position);
+            changed = true;
+        }
+        changed
+    }
+}
+
+fn geometry_changed(last: Option<[f32; 2]>, now: [f32; 2]) -> bool {
+    last.is_none_or(|last| (last[0] - now[0]).abs() > 0.5 || (last[1] - now[1]).abs() > 0.5)
+}
+
+fn valid_window_size(size: [f32; 2]) -> bool {
+    size.iter().all(|&side| side > 0.0 && side <= 16_384.0)
+}
+
 impl Settings {
     pub fn wallpaper_color_for(&self, dark: bool) -> WallpaperColor {
         if dark {
@@ -793,7 +841,7 @@ impl Settings {
     }
 
     /// The wallpaper colour for `palette`, with Theme resolved against it.
-    pub fn wallpaper_background(&self, palette: &crate::theme::Palette) -> egui::Color32 {
+    pub fn wallpaper_background(&self, palette: &crate::theme::Palette) -> crate::theme::Color32 {
         self.wallpaper_color_for(palette.dark).color32(palette)
     }
 
@@ -853,19 +901,20 @@ impl Settings {
 
     /// The remembered window geometry for the next window. A size or
     /// position counts only when both of its values are there.
-    pub fn window_geometry(&self) -> fastframe_shell::window::Geometry {
-        fastframe_shell::window::Geometry {
+    pub fn window_geometry(&self) -> WindowGeometry {
+        WindowGeometry {
             size: self
                 .window_width
                 .zip(self.window_height)
-                .map(<[f32; 2]>::from),
+                .map(<[f32; 2]>::from)
+                .filter(|size| valid_window_size(*size)),
             position: self.window_x.zip(self.window_y).map(<[f32; 2]>::from),
             maximized: self.window_maximized,
         }
     }
 
     /// Stores the window geometry in the settings' own fields.
-    pub fn set_window_geometry(&mut self, geometry: fastframe_shell::window::Geometry) {
+    pub fn set_window_geometry(&mut self, geometry: WindowGeometry) {
         (self.window_width, self.window_height) = geometry.size.map(|[w, h]| (w, h)).unzip();
         (self.window_x, self.window_y) = geometry.position.map(|[x, y]| (x, y)).unzip();
         self.window_maximized = geometry.maximized;
@@ -1098,7 +1147,7 @@ pub struct AccountTheme {
     pub custom: Option<String>,
     #[serde(
         default,
-        deserialize_with = "fastframe_theme::read_cached_theme",
+        deserialize_with = "crate::theme::palettes::read_cached_theme",
         skip_serializing_if = "Option::is_none"
     )]
     pub custom_cache: Option<crate::theme::CustomTheme>,
@@ -1404,25 +1453,16 @@ mod tests {
         // Files written before the window was remembered open with the
         // default size.
         let settings = Settings::default();
-        assert_eq!(
-            settings.window_geometry(),
-            fastframe_shell::window::Geometry::default()
-        );
+        assert_eq!(settings.window_geometry(), WindowGeometry::default());
         let older: Settings = serde_json::from_str(r#"{"zoom":1.25}"#).unwrap();
-        assert_eq!(
-            older.window_geometry(),
-            fastframe_shell::window::Geometry::default()
-        );
+        assert_eq!(older.window_geometry(), WindowGeometry::default());
         // Half a size or position is no size or position.
         let half = Settings {
             window_width: Some(1280.0),
             window_x: Some(100.0),
             ..Settings::default()
         };
-        assert_eq!(
-            half.window_geometry(),
-            fastframe_shell::window::Geometry::default()
-        );
+        assert_eq!(half.window_geometry(), WindowGeometry::default());
     }
 
     #[test]
@@ -1444,11 +1484,11 @@ mod tests {
         }
     }
 
-    /// The geometry fastframe-shell remembers lands in the settings' own
+    /// Remembered geometry lands in the settings' own
     /// fields and comes back from a saved file unchanged.
     #[test]
     fn the_window_geometry_round_trips_through_the_settings_file() {
-        let geometry = fastframe_shell::window::Geometry {
+        let geometry = WindowGeometry {
             size: Some([1280.0, 800.0]),
             position: Some([100.0, 50.0]),
             maximized: true,
@@ -1476,7 +1516,7 @@ mod tests {
         assert_eq!(loaded.window_geometry(), geometry);
 
         // Without a position (Wayland) none is stored.
-        remembered.set_window_geometry(fastframe_shell::window::Geometry {
+        remembered.set_window_geometry(WindowGeometry {
             position: None,
             ..geometry
         });
@@ -1875,7 +1915,7 @@ mod tests {
         assert_eq!(settings.wallpaper_background(&light), light.chat);
         assert_eq!(settings.wallpaper_background(&dark), dark.chat);
         let mut custom = Palette::dark();
-        custom.chat = egui::Color32::from_rgb(30, 30, 46);
+        custom.chat = crate::theme::Color32::from_rgb(30, 30, 46);
         assert_eq!(settings.wallpaper_background(&custom), custom.chat);
         // A fixed colour ignores the palette.
         let chosen = Settings {
@@ -1884,7 +1924,7 @@ mod tests {
         };
         assert_eq!(
             chosen.wallpaper_background(&custom),
-            egui::Color32::from_rgb(15, 36, 36)
+            crate::theme::Color32::from_rgb(15, 36, 36)
         );
         assert_eq!(chosen.wallpaper_background(&light), light.chat);
     }

@@ -11,7 +11,7 @@ use cosmiczap_core::model::Delivery;
 use cosmiczap_core::settings::ThemeChoice;
 use cosmiczap_core::theme::Palette;
 
-pub fn color(value: cosmiczap_core::egui::Color32) -> Color {
+pub fn color(value: cosmiczap_core::Color32) -> Color {
     let [r, g, b, a] = value.to_srgba_unmultiplied();
     Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
 }
@@ -219,7 +219,13 @@ pub fn picture(bytes: &[u8]) -> widget::image::Handle {
             kept.clear();
         }
         kept.entry(key)
-            .or_insert_with(|| widget::image::Handle::from_bytes(bytes.to_vec()))
+            .or_insert_with(|| {
+                if cosmiczap_core::bounded_image::thumbnail_is_bounded(bytes) {
+                    widget::image::Handle::from_bytes(bytes.to_vec())
+                } else {
+                    widget::image::Handle::from_rgba(1, 1, vec![0; 4])
+                }
+            })
             .clone()
     })
 }

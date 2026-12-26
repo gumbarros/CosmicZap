@@ -605,9 +605,9 @@ pub(super) fn settle(model: &mut Model) {
         .map(|status| status.timestamp + STATUS_LIFE_SECS)
         .min()
     {
-        model
-            .ctx
-            .request_repaint_after(Duration::from_secs((expiry - now).max(1) as u64));
+        let _ = model
+            .wake
+            .send(Duration::from_secs((expiry - now).max(1) as u64));
     }
     if model.app.status_composing {
         let app_text = model.app.status_text.as_str();
@@ -646,7 +646,7 @@ pub(super) fn settle(model: &mut Model) {
             }
         } else {
             model.app.actions.push(Action::CloseStatusViewer);
-            model.ctx.request_repaint();
+            let _ = model.wake.send(std::time::Duration::ZERO);
         }
     }
     if let Some(frame) = frame {
@@ -660,7 +660,7 @@ pub(super) fn settle(model: &mut Model) {
 fn settle_post(
     model: &mut Model,
     status: &StatusUpdate,
-) -> Option<std::sync::Arc<cosmiczap_core::egui::ColorImage>> {
+) -> Option<std::sync::Arc<cosmiczap_core::RgbaImage>> {
     let mut actions = Vec::new();
     let mut frame = None;
     if let Content::Image { media, .. } | Content::Video { media, .. } = &status.content {
@@ -697,7 +697,7 @@ fn settle_post(
     }
     if !actions.is_empty() {
         model.app.actions.extend(actions);
-        model.ctx.request_repaint();
+        let _ = model.wake.send(std::time::Duration::ZERO);
     }
     frame
 }

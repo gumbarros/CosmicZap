@@ -10,7 +10,7 @@
 //!
 //! Video is H.264 Annex-B both ways, because that is what the library transports: it never touches
 //! pixels. Capture encodes with the `openh264` encoder the app already links, and the peer's access
-//! units decode back to `egui` images with the `openh264` decoder `crate::video` already uses.
+//! units decode back to RGBA frames with the `openh264` decoder `crate::video` already uses.
 //! Frames cross to the UI through [`VideoTick`]; no decode work happens on the UI thread.
 
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use egui::ColorImage;
+use image::RgbaImage;
 
 use crate::model::CallDirection;
 use crate::video_rate::{Cadence, Change as RateChange, FrameClock, RateControl, RateShare};
@@ -559,12 +559,12 @@ fn require_video(requested: bool, pipeline: bool) -> Result<()> {
 #[derive(Clone, Debug)]
 pub enum VideoTick {
     /// Our own camera, for the corner preview.
-    Local(Arc<ColorImage>),
+    Local(Arc<RgbaImage>),
     /// The peer's picture, on a one-to-one call.
-    Remote(Arc<ColorImage>),
+    Remote(Arc<RgbaImage>),
     /// One member's picture on a group call, by the sender the media named, so the call screen
     /// can put it on that member's tile.
-    RemoteFrom { sender: Jid, image: Arc<ColorImage> },
+    RemoteFrom { sender: Jid, image: Arc<RgbaImage> },
     /// The peer's picture could not be decoded: the peer is asked for a keyframe.
     Lost,
 }

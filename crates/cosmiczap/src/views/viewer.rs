@@ -1,6 +1,6 @@
 //! The chat album, sticker preview and staged attachments.
 
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 use cosmic::iced::{
     Alignment, Length,
@@ -634,30 +634,35 @@ pub fn settle(model: &mut Model) -> Task {
             if model.frames.contains_key(&name) {
                 return None;
             }
-            let image = match &item.item {
-                Pending::Picture {
-                    width,
-                    height,
-                    rgba,
-                    ..
-                } => item.preview.clone().or_else(|| {
-                    (width.max(height) <= &1024
-                        && rgba.len() == width.checked_mul(*height)?.checked_mul(4)?)
-                    .then(|| {
-                        Arc::new(cosmiczap_core::egui::ColorImage::from_rgba_unmultiplied(
-                            [*width, *height],
-                            rgba,
-                        ))
-                    })
-                }),
-                _ => None,
-            }?;
-            Some((name, image))
+            let Pending::Picture {
+                width,
+                height,
+                rgba,
+                ..
+            } = &item.item
+            else {
+                return None;
+            };
+            let handle = if let Some(image) = &item.preview {
+                w::image::Handle::from_rgba(image.width(), image.height(), image.as_raw().clone())
+            } else {
+                if *width.max(height) > cosmiczap_core::backend::picture_edit::PREVIEW_SIDE
+                    || rgba.len() != width.checked_mul(*height)?.checked_mul(4)?
+                {
+                    return None;
+                }
+                w::image::Handle::from_rgba(*width as u32, *height as u32, rgba.as_ref().clone())
+            };
+            Some((
+                name,
+                crate::model::Frame {
+                    source: Default::default(),
+                    handle,
+                },
+            ))
         })
         .collect::<Vec<_>>();
-    for (name, image) in frames {
-        model.keep_frame(&name, &image);
-    }
+    model.frames.extend(frames);
     let frame = model.app.image_preview.as_ref().and_then(|preview| {
         model.app.video.saw(preview.message());
         if model.app.video.message() != Some(preview.message()) {

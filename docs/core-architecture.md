@@ -1,13 +1,12 @@
 # Core architecture notes
 
-These notes come from ZapFast and describe the core crate (`src/`), which CosmicZap
-keeps. Where they describe how a view *looks* or is painted, read them as the
-behaviour the COSMIC views in `crates/cosmiczap` reproduce: the egui window is
-gone, and `src/ui/` stays as the library of rules, text helpers and tests.
+The COSMIC views live in `crates/cosmiczap/src/views/`. The core in `src/`
+handles model actions, state, and the protocol worker. Some notes below describe
+the historical ZapFast renderer and record why its UI behavior evolved.
 
-- `src/ui/` draws views and pushes `model::Action`s; `src/app.rs` applies
-  them after the frame. Never mutate application state from inside a view
-  beyond the view's own fields (composer text, search text, flags).
+- Native views read the model and dispatch `model::Action` values. The host
+  applies them and drains backend events. `src/ui/` provides shared interface
+  rules and text helpers.
 - `src/backend.rs` is the interface's handle to a tokio runtime on its own
   thread; `src/backend/worker.rs` runs there. Each account owns one
   `Backend`. It owns the whatsapp-rust `Bot`, the message archive,
@@ -577,23 +576,21 @@ gone, and `src/ui/` stays as the library of rules, text helpers and tests.
   (`fastsapp`, then `fastwhatsapp`) over once, so the linked device survives
   the rename. Migration runs after the single-instance guard and outside demos;
   keep the guard's `fastsapp:` wire identity compatible with running old copies.
-- The app outlives the window, as in Spotifast: `main` hands the app to
-  `fastframe_shell::Shell`, which runs `eframe::run_native` in a loop through
-  App's `Resident` impl; closing the window with "keep running"
-  on sets `hide_intent`, the window is destroyed, and a headless loop keeps
-  calling `App::background_frame` (the link, the archive, the tray) until
-  the tray, a clicked notification, or another launch sets `wants_show`,
-  when a new window is made. Between ticks the shell sleeps until a repaint
-  the tick asked for is due (at most 30 s) or the waker wakes it, so work
-  only the clock brings due asks for a repaint at its deadline
-  (`App::next_clock_deadline`). `Shell::run` marks its thread as the UI thread,
-  where `fastframe_file::write` panics in debug: settings and the roster go
-  through `App::files` (a `fastframe_file::Writer`) with `save_to`, flushed
-  in `App::shutdown` and before a suspend is acknowledged, and `StallWatch`
-  in `main` logs any update of 250 ms or more. The tray item is
-  fastframe-tray (ksni on Linux, tray-icon on Windows and macOS; on macOS
-  made with the first window and served by fastframe-shell's headless
-  sleep while none exists), and `src/macos.rs` hands its menu events to `fastframe_tray::claim_menu_event` first.
+- The app outlives the COSMIC window. `App::host_frame` runs the core with
+  the current window input and returns window commands, clipboard text and
+  URLs to the COSMIC shell. The host keeps the composer selection and its
+  clock for the current window. Regression tests drive the same model actions
+  and host frame logic with synthetic inputs.
+  Closing with "keep running" enabled sets `hide_intent`. The shell destroys
+  the window and calls `App::host_headless` for worker wakes and deadlines.
+  The tray, a notification or another launch can set `wants_show` to open a
+  new window. Work that only the clock brings due schedules its own wake
+  (`App::next_clock_deadline`).
+  Settings and the roster go through `App::files` (a `fastframe_file::Writer`)
+  with `save_to`, flushed in `App::shutdown` and before acknowledging suspend.
+  The tray item uses fastframe-tray (ksni on Linux, tray-icon on Windows and
+  macOS). On macOS, `src/macos.rs` hands menu events to
+  `fastframe_tray::claim_menu_event` first.
   The process Dock icon and unread badge use fastframe-dock; a Cargo run
   gets the embedded icon, while a packaged app keeps its bundle icon. The
   unread-chat count stays in CosmicZap and survives window replacement.

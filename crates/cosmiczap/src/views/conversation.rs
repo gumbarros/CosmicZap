@@ -20,10 +20,10 @@ use crate::model::{Element, Message, Model, Task, edit, edit_task, toggle};
 use crate::{list, look};
 use cosmiczap_core::app::{App, Conversation, JumpHighlight};
 use cosmiczap_core::audio::State;
+use cosmiczap_core::list_nav::Step;
 use cosmiczap_core::model::{AccountId, Action, Chat, ChatId, Dialog, Message as Item_, Scroll};
 use cosmiczap_core::settings::WallpaperColor;
 use cosmiczap_core::ui::conversation as rules;
-use cosmiczap_core::ui::list_nav::Step;
 use cosmiczap_core::util;
 
 const TRANSCRIPT: &str = "transcript";
@@ -741,7 +741,7 @@ fn transcript<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
         .as_ref()
         .filter(|(selected, _)| *selected == chat.id)
         .map(|(_, selected)| selected.as_slice());
-    let now = model.ctx.input(|input| input.time);
+    let now = model.host.time();
     let flashing = app
         .jump_highlight
         .as_ref()
@@ -904,8 +904,8 @@ fn newest<'a>(model: &'a Model, chat: &'a Chat) -> Element<'a> {
 /// The chosen picture, or the chosen colour with the doodles over it.
 fn wallpaper(model: &Model, width: f32) -> Element<'_> {
     let app = &model.app;
-    if let Some(path) = &app.account().settings.wallpaper_image {
-        return widget::image(widget::image::Handle::from_path(path))
+    if let Some(image) = model.wallpaper_image() {
+        return widget::image(image)
             .content_fit(cosmic::iced::ContentFit::Cover)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -917,9 +917,8 @@ fn wallpaper(model: &Model, width: f32) -> Element<'_> {
     let fill = look::color(look.color);
     let doodles: Element<'_> = if look.doodles {
         const TILE: (f32, f32) = (374.0, 666.0);
-        let handle = widget::svg::Handle::from_memory(
-            include_bytes!("../../../../assets/wallpaper.svg").as_slice(),
-        );
+        let handle = widget::svg::Handle::from_memory(cosmiczap_core::wallpaper::DEFAULT_SVG);
+        let ink = look::color(cosmiczap_core::wallpaper::doodle_ink(look.color));
         let across = (width / TILE.0).ceil().max(1.0) as usize;
         let down = (model.size.height / TILE.1).ceil().max(1.0) as usize;
         let row = || {
@@ -927,10 +926,10 @@ fn wallpaper(model: &Model, width: f32) -> Element<'_> {
                 widget::svg(handle.clone())
                     .width(Length::Fixed(TILE.0))
                     .height(Length::Fixed(TILE.1))
-                    .opacity(0.06_f32)
-                    .class(theme::Svg::custom(move |theme| {
+                    .opacity(ink.a)
+                    .class(theme::Svg::custom(move |_| {
                         cosmic::iced::widget::svg::Style {
-                            color: Some(theme.cosmic().background(false).on.into()),
+                            color: Some(cosmic::iced::Color { a: 1.0, ..ink }),
                         }
                     }))
                     .into()
@@ -1029,13 +1028,12 @@ fn scrolled(model: &mut Model, offset: f32, view: f32, content: f32) -> Task {
         return Task::none();
     }
     state.scrolled = Some(Instant::now());
-    model
-        .ctx
-        .request_repaint_after(DATE_HOLD + Duration::from_millis(30));
+    let _ = model.wake.send(DATE_HOLD + Duration::from_millis(30));
     find_day(model)
 }
 
 pub fn settle(model: &mut Model) -> Task {
+    model.sync_wallpaper();
     let messages = message::settle(model);
     let Some(chat) = model.app.current_chat().map(|chat| chat.id.clone()) else {
         model.transcript = Transcript::default();
@@ -1092,7 +1090,7 @@ pub fn settle(model: &mut Model) -> Task {
 
 /// Turns what the core wants in view into a place to go.
 fn follow(model: &mut Model, chat: &str) {
-    let time = model.ctx.input(|input| input.time);
+    let time = model.host.time();
     let app = &mut model.app;
     let state = &mut model.transcript;
     // The account's field itself, so the window's can change beside it.
@@ -1162,9 +1160,7 @@ fn follow(model: &mut Model, chat: &str) {
         if left <= 0.0 {
             app.jump_highlight = None;
         } else {
-            model
-                .ctx
-                .request_repaint_after(Duration::from_secs_f64(left + 0.05));
+            let _ = model.wake.send(Duration::from_secs_f64(left + 0.05));
         }
     }
 }

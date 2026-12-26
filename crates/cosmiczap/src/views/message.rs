@@ -19,6 +19,7 @@ pub struct Place {
 }
 
 mod animation;
+pub(crate) use animation::Animations;
 mod cards;
 mod media;
 mod menus;

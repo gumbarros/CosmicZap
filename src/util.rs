@@ -1427,33 +1427,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn image_loader_reads_native_paths() {
-        use egui::load::BytesPoll;
-        let dir =
-            std::env::temp_dir().join(format!("cosmiczap-image-paths-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("猫 photo 100% #1.png");
-        std::fs::write(&path, b"image bytes").unwrap();
-        let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        let uri = super::image_uri(&path);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match ctx.try_load_bytes(&uri).unwrap() {
-                BytesPoll::Ready { bytes, .. } => {
-                    assert_eq!(bytes.as_ref(), b"image bytes");
-                    break;
-                }
-                BytesPoll::Pending { .. } => {
-                    assert!(std::time::Instant::now() < deadline);
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     use super::*;
 
     #[test]
