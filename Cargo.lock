@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
@@ -1879,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "cosmiczap-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "log",
