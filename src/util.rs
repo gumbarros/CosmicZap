@@ -1120,12 +1120,12 @@ fn plain_disc(size: usize) -> Vec<u8> {
 pub fn tray_template_rgba(size: usize) -> Vec<u8> {
     // The flat mark at every size: a template has no room for shading.
     let mut rgba = render_mark(SMALL_MARK, size).unwrap_or_else(|| plain_disc(size));
-    // The disc's green against the white bubble's says how much of a pixel is
-    // disc.
+    // The disc's blue against the white bubble says how much of a pixel is
+    // disc. The small mark used here has a cyan disc (#48b9c7).
     const INK: f32 = 255.0;
-    const DISC: f32 = 41.0;
+    const DISC: f32 = 199.0;
     for pixel in rgba.as_chunks_mut::<4>().0 {
-        let disc = ((f32::from(pixel[1]) - INK) / (DISC - INK)).clamp(0.0, 1.0);
+        let disc = ((f32::from(pixel[2]) - INK) / (DISC - INK)).clamp(0.0, 1.0);
         pixel[3] = (f32::from(pixel[3]) * disc).round() as u8;
         pixel[0] = 0;
         pixel[1] = 0;
