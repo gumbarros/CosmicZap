@@ -1352,10 +1352,6 @@ msgstr ""
 msgid "Pin message"
 msgstr ""
 
-#: src/ui/conversation.rs:8234
-msgid "30 days"
-msgstr ""
-
 #: src/ui/conversation.rs:8246 src/ui/conversation.rs:8595
 msgid "Reply privately"
 msgstr ""
@@ -3549,8 +3545,16 @@ msgstr ""
 msgid "Pinned for 7 days"
 msgstr ""
 
-#: src/app.rs:5135
-msgid "Pinned for 30 days"
+#: crates/core/src/app.rs
+msgid "Pinned until someone unpins it"
+msgstr ""
+
+#: crates/core/src/app.rs
+msgid "CosmicZap could not delete the stored chats. The app stays locked. Restart CosmicZap and try unlinking again."
+msgstr ""
+
+#: crates/core/src/app.rs
+msgid "CosmicZap cannot open the message archive. Unlock or restore your keyring, restart CosmicZap and try unlinking again."
 msgstr ""
 
 #: src/app.rs:5137

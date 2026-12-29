@@ -123,8 +123,13 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   never before the phone's list is known: the first connection reads
   RegularHigh once as a snapshot, and its completion on the same queue as the
   replayed mutations means a phone without favorites. A blind write would
-  replace the phone's list. Channels are never favorites. The Favorites chip
+  replace the phone's list. After a storage failure or a restart with pending
+  edits, the worker waits for a fresh snapshot before sending. An unreadable
+  sync time triggers backoff. Channels are never favorites. The Favorites chip
   follows the list order; pins stay global and first in every chip.
+- For pinned messages, a duration of zero means Always (`i64::MAX` in the
+  archive). Only a missing duration uses the seven-day default. Live actions
+  and all history formats use the same `pin_expiry` rule.
 - Interactive messages are parsed in `crates/messages/src/interactive.rs`. Views receive
   labels and local capabilities, never protocol option ids. `ReplyInteractive`
   carries only the archived message id and visible button/choice indices;
@@ -643,8 +648,10 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   `ui::show` draws only the lock screen, `App::apply` drops every action
   outside `allowed_while_locked` (a clicked notification's message waits for
   the unlock), `window_focused` stays false so nothing is marked read, and
-  notifications say only "New message". Unlinking (`LoggedOut`) forgets the
-  password, which is how a forgotten one is recovered.
+  notifications say only "New message". Password recovery unlinks every
+  account. The lock stays on until all accounts have reported that their
+  chats are gone. An archive that cannot open or clear keeps the lock and
+  returns the reader to the password form with recovery instructions.
 - Private read-state writes all use the `regular_low` app-state collection.
   `backend::read_sync` permits one at a time and backs off the whole queue after
   failure; per-chat retry queues would repeatedly rebuild the same failed
@@ -659,7 +666,8 @@ describe the historical ZapFast renderer and record why its UI behavior evolved.
   `sync_type == ON_DEMAND`); the archive is paged first, the phone only
   when it is exhausted. With Fetch older history on, short and empty chats
   ask on their own (`App::fetch_older` drops automatic requests while it is
-  off), and a phone with nothing to add often leaves that unanswered, so only
+  off). After an empty answer they wait for a manual request, reopening the
+  chat or reconnecting. A phone with nothing to add often stays silent, so only
   an `explicit` request (the reader scrolled to the top or clicked the chat's
   link) reports a silent phone, once per chat until it answers or the link
   reconnects. Poll vote recovery asks for history whatever the setting says,
