@@ -109,7 +109,7 @@ macro_rules! avatar {
 /// sample contacts are named after, and the pets and places others would use.
 const AVATARS: [(&str, &[u8]); 14] = [
     avatar!("15550001111@s.whatsapp.net", "astronaut.jpg"), // ourselves
-    avatar!("393331234567@s.whatsapp.net", "ada.jpg"),
+    avatar!("393331234567@s.whatsapp.net", "penguin.jpg"),
     avatar!("441632960123@s.whatsapp.net", "squidward.jpg"),
     avatar!("4915112345678@s.whatsapp.net", "katherine.jpg"),
     avatar!("14155550199@s.whatsapp.net", "walter.jpg"), // Walter White

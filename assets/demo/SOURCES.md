@@ -8,7 +8,7 @@ The table lists sources and licensing details for the demo media.
 Works of US federal agencies (NASA, the Fish
 and Wildlife Service, the National Park Service, the Geological Survey) are
 in the public domain. The demo uses public-domain portraits of
-Ada Lovelace, Katherine Johnson and Dorothy Vaughan for their namesakes.
+Katherine Johnson and Dorothy Vaughan for their namesakes.
 The Squidward, Walter White and Morocco avatars are original drawings.
 The captions on the stickers are ours. NASA's insignia is cropped out of the
 launch clips.
@@ -29,7 +29,7 @@ launch clips.
 | `gifs/fireworks.jpg` | [st cyprien pre bastille day fireworks at garrit-france-em10-](https://www.flickr.com/photos/35034347371@N01/19703835476) | roland | CC0 1.0 | Cropped and resized |
 | `videos/launch.mp4`, `videos/note.mp4` | [Launch Replays of Antares Rocket with Cygnus OA-8 from Wallops](https://commons.wikimedia.org/wiki/File:Launch_Replays_of_Antares_Rocket_with_Cygnus_OA-8_from_Wallops.webm) | NASA | Public domain | Two four-second cuts, cropped, scaled and re-encoded |
 | `photos/spotifast.png` | [Spotifast](https://github.com/crmne/spotifast)'s logo | Carmine Paolino | MIT | Rasterized |
-| `avatars/ada.jpg` | [Ada Lovelace Chalon portrait](https://commons.wikimedia.org/wiki/File:Ada_Lovelace_Chalon_portrait.jpg) | Alfred Edward Chalon, about 1840 | Public domain | Cropped square and resized |
+| `avatars/penguin.jpg` | [Gentoo penguin in Edinburgh Zoo 04](https://commons.wikimedia.org/wiki/File:Gentoo_penguin_in_Edinburgh_Zoo_04.jpg) | Adam Harangozó | CC0 1.0 | Cropped square and resized |
 | `avatars/squidward.jpg` | Original drawing of Squidward Tentacles | CosmicZap | Character rights belong to their respective owners | Rasterized |
 | `avatars/morocco.jpg` | Original drawing of the Sahara | CosmicZap | Same as project | Rasterized |
 | `avatars/katherine.jpg` | [Katherine Johnson at NASA, in 1966](https://commons.wikimedia.org/wiki/File:Katherine_Johnson_at_NASA,_in_1966_(cropped).png) | NASA, restored by Adam Cuerden | Public domain | Cropped square and resized |

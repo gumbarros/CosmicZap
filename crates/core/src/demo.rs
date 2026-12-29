@@ -71,7 +71,7 @@ fn sample_map() -> Vec<u8> {
 const SAMPLES: &[Sample] = &[
     Sample {
         id: "393331234567@s.whatsapp.net",
-        name: "Ada Lovelace",
+        name: "Linux Torvalds",
         minutes_ago: 3,
         unread: 2,
         pinned: true,
@@ -79,16 +79,10 @@ const SAMPLES: &[Sample] = &[
         archived: false,
         locked: false,
         lines: &[
-            (false, "Did the analytical engine build finish?"),
-            (true, "Yes! It compiles on stable now, no nightly needed."),
-            (
-                false,
-                "That is wonderful news. Send me the branch when you can.",
-            ),
-            (
-                false,
-                "Also: https://en.wikipedia.org/wiki/Analytical_engine for the bedtime reading 😄",
-            ),
+            (true, "Did the new kernel boot?"),
+            (false, "First try!"),
+            (true, "Even on the old laptop?"),
+            (false, "Even on the old laptop. 🐧"),
         ],
     },
     Sample {
@@ -528,8 +522,8 @@ pub fn populate(app: &mut App) {
         chat.last_activity = now - sample.minutes_ago * 60;
         chat.unread = sample.unread;
         // Two favorites, in the phone's order rather than by recency.
-        chat.favorite = matches!(sample.name, "Ada Lovelace" | "Walter White");
-        chat.favorite_position = u32::from(sample.name == "Ada Lovelace");
+        chat.favorite = sample.id == SAMPLES[0].id || sample.name == "Walter White";
+        chat.favorite_position = u32::from(sample.id == SAMPLES[0].id);
         // One chat carries the empty dot, so the sample shows both marks.
         chat.marked_unread = sample.name == "Squidward";
         chat.pinned = sample.pinned;
@@ -637,20 +631,20 @@ pub fn populate(app: &mut App) {
     plant_avatars(app);
     // Cover every supported bubble type in the first chat.
     let (photo, sticker) = sample_files(app);
-    let ada = SAMPLES[0].id;
+    let linux = SAMPLES[0].id;
     let base = app.chats[0].last_activity;
     let older = base - 60 * 60 * 30;
     // Put representative messages at the end for screenshots.
     let latest = vec![
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-photo",
                 false,
                 base + 30,
                 Content::Image {
                     motion: None,
-                    caption: Some("The difference engine, finally assembled".into()),
+                    caption: Some("Difference engine at the museum".into()),
                     media: media(
                         "image/jpeg",
                         1_843_201,
@@ -666,27 +660,27 @@ pub fn populate(app: &mut App) {
                 emoji: "❤️".into(),
             });
             row.reactions.push(Reaction {
-                sender: ada.into(),
+                sender: linux.into(),
                 from_me: false,
                 emoji: "😂".into(),
             });
             row
         },
         message(
-            ada,
+            linux,
             "ada-doc",
             true,
             base + 60,
             Content::Document {
                 media: media("application/pdf", 482_113, None, None),
-                file_name: "Notes on the Engine.pdf".into(),
+                file_name: "Kernel release notes.pdf".into(),
                 caption: None,
                 pages: Some(12),
             },
         ),
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-voice",
                 false,
                 base + 90,
@@ -702,7 +696,7 @@ pub fn populate(app: &mut App) {
             row
         },
         message(
-            ada,
+            linux,
             "you-voice",
             true,
             base + 95,
@@ -715,7 +709,7 @@ pub fn populate(app: &mut App) {
         ),
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-reply",
                 true,
                 base + 120,
@@ -725,8 +719,8 @@ pub fn populate(app: &mut App) {
                 labelled: None,
                 chat: None,
                 id: "ada-voice".into(),
-                sender: ada.into(),
-                sender_name: Some("Ada Lovelace".into()),
+                sender: linux.into(),
+                sender_name: Some(SAMPLES[0].name.into()),
                 summary: "Voice message (0:42)".into(),
                 mentions: Vec::new(),
             });
@@ -736,7 +730,7 @@ pub fn populate(app: &mut App) {
         },
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-link",
                 true,
                 base + 150,
@@ -752,11 +746,18 @@ pub fn populate(app: &mut App) {
             row.thumbnail = Some(stock::thumbnail(stock::SPOTIFAST));
             row
         },
+        message(
+            linux,
+            "linux-support",
+            false,
+            base + 160,
+            Content::text("Does it run on Linux? 🐧"),
+        ),
     ];
     let extra = vec![
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-video",
                 true,
                 older + 60,
@@ -772,16 +773,16 @@ pub fn populate(app: &mut App) {
             row
         },
         message(
-            ada,
+            linux,
             "ada-format",
             false,
             older + 60 * 16,
             Content::text(
-                "_Reading list_ for the weekend:\n* ~Babbage's memoirs~ done\n* `sketch.rs` from the repo\n> and the essay you sent 🙏\nMail me at ada@analytical.engine or see engine.rocks",
+                "_Reading list_ for the weekend:\n* ~Museum guide~ done\n* `sketch.rs` from the repo\n> and the essay you sent 🙏\nMail me at linux@example.org or see example.org",
             ),
         ),
         message(
-            ada,
+            linux,
             "ada-emoji",
             true,
             older + 60 * 17,
@@ -789,7 +790,7 @@ pub fn populate(app: &mut App) {
         ),
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-tall",
                 false,
                 older + 60 * 18,
@@ -812,7 +813,7 @@ pub fn populate(app: &mut App) {
         },
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-sticker",
                 true,
                 older + 60 * 19,
@@ -834,7 +835,7 @@ pub fn populate(app: &mut App) {
         },
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-audio-sticker",
                 false,
                 older + 60 * 19 + 30,
@@ -855,20 +856,20 @@ pub fn populate(app: &mut App) {
             row
         },
         message(
-            ada,
+            linux,
             "ada-location",
             false,
             older + 60 * 20,
             Content::Location {
                 latitude: 51.5237,
                 longitude: -0.1585,
-                name: Some("Ada's place".into()),
+                name: Some("Meeting point".into()),
                 address: Some("12 St James's Square, London".into()),
             },
         ),
         {
             let mut row = message(
-                ada,
+                linux,
                 "ada-live",
                 false,
                 older + 60 * 21,
@@ -889,7 +890,7 @@ pub fn populate(app: &mut App) {
         },
         // A photo sent to be viewed once, which opens only on the phone.
         message(
-            ada,
+            linux,
             "ada-view-once",
             false,
             older + 60 * 22,
@@ -899,9 +900,15 @@ pub fn populate(app: &mut App) {
                 once: Some(crate::model::OnceMedia::Photo),
             },
         ),
-        message(ada, "ada-deleted", false, older + 60 * 25, Content::Revoked),
+        message(
+            linux,
+            "ada-deleted",
+            false,
+            older + 60 * 25,
+            Content::Revoked,
+        ),
     ];
-    let conversation = app.conversations.get_mut(ada).expect("sample chat");
+    let conversation = app.conversations.get_mut(linux).expect("sample chat");
     conversation.messages.splice(0..0, extra);
     conversation.messages.extend(latest);
 
@@ -1055,15 +1062,15 @@ pub fn populate(app: &mut App) {
         )],
     );
     app.presence.insert(
-        ada.to_owned(),
+        linux.to_owned(),
         Presence {
             online: true,
             last_seen: None,
         },
     );
-    app.open_chat = Some(ada.to_owned());
+    app.open_chat = Some(linux.to_owned());
     // Mark the open chat as read.
-    if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == ada) {
+    if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == linux) {
         chat.unread = 0;
     }
     // The privacy rows read like a linked account, so the sample shows them
@@ -1084,7 +1091,7 @@ pub fn populate(app: &mut App) {
     app.focus_composer = false;
 }
 
-/// Names of documents Ada sends that share their long start, as a
+/// Names of documents Linux sends that share their long start, as a
 /// supplier's price lists do; the last is too long even for two lines.
 pub(crate) const LONG_DOCUMENT_NAMES: [&str; 3] = [
     "Winter 2027 price list, World of Toys catalogue (A).pdf",
@@ -1092,7 +1099,7 @@ pub(crate) const LONG_DOCUMENT_NAMES: [&str; 3] = [
     "Winter 2027 price list, World of Toys catalogue, wholesale terms, delivery calendar and the full list of discontinued items (C).pdf",
 ];
 
-/// Ada sends documents whose long names share their start.
+/// Linux sends documents whose long names share their start.
 fn long_document_names_sample(app: &mut App) {
     let id = SAMPLES[0].id;
     let Some(conversation) = app.conversations.get_mut(id) else {
@@ -1140,7 +1147,7 @@ fn long_document_names_sample(app: &mut App) {
     app.scroll_to_bottom = true;
 }
 
-/// A WhatsApp sticker pack shared by Ada, and with `open`, its stickers in
+/// A WhatsApp sticker pack shared by Linux, and with `open`, its stickers in
 /// the dialog that adds it.
 fn shared_pack_sample(app: &mut App, open: bool) {
     let id = SAMPLES[0].id;
@@ -1157,7 +1164,7 @@ fn shared_pack_sample(app: &mut App, open: bool) {
     row.reactions.clear();
     row.content = crate::model::Content::StickerPack {
         name: "Ducks".into(),
-        publisher: "Ada Lovelace".into(),
+        publisher: SAMPLES[0].name.into(),
         count: 6,
         caption: None,
     };
@@ -1167,7 +1174,7 @@ fn shared_pack_sample(app: &mut App, open: bool) {
         sticker_sample(app, crate::model::StickerShelf::Recent, "");
         app.picker = None;
         let ducks = app.sticker_packs.first().cloned();
-        app.sticker_preview = ducks.map(|pack| (pack, "Ada Lovelace".to_owned()));
+        app.sticker_preview = ducks.map(|pack| (pack, SAMPLES[0].name.to_owned()));
         app.dialog = Some(Dialog::StickerPack);
     }
 }
@@ -1294,7 +1301,7 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
         chat: None,
         id: "reply-original".into(),
         sender: chat.into(),
-        sender_name: Some("Ada Lovelace".into()),
+        sender_name: Some(SAMPLES[0].name.into()),
         summary: "See you at the launch!".into(),
         mentions: Vec::new(),
     };
@@ -1926,20 +1933,20 @@ fn statuses_sample(app: &mut App) {
     let _ = std::fs::create_dir_all(&dir);
     let dusk = stock::save_photo(&dir, stock::DUSK);
     // One contact is saved by a different name than the one on their posts.
-    let ada = &SAMPLES[0];
+    let linux = &SAMPLES[0];
     app.contacts.insert(
-        ada.id.into(),
+        linux.id.into(),
         Contact {
-            id: ada.id.into(),
-            full_name: Some(ada.name.into()),
-            push_name: Some("Countess of Lovelace".into()),
+            id: linux.id.into(),
+            full_name: Some(linux.name.into()),
+            push_name: Some("Linux T.".into()),
             saved: true,
             ..Contact::default()
         },
     );
     let status = |id: &str, sample: usize, minutes: i64, content: Content, viewed: bool| {
         let (sender, name) = match SAMPLES.get(sample) {
-            Some(sample) if sample.id == ada.id => (sample.id, Some("Countess of Lovelace".into())),
+            Some(sample) if sample.id == linux.id => (sample.id, Some("Linux T.".into())),
             Some(sample) => (sample.id, Some(sample.name.to_owned())),
             None => (ME, None),
         };
@@ -1993,14 +2000,14 @@ fn statuses_sample(app: &mut App) {
             "status-ada-1",
             0,
             180,
-            Content::text("Notes on the Analytical Engine, part one"),
+            Content::text("Testing the next kernel release"),
             true,
         ),
         status(
             "status-ada-2",
             0,
             25,
-            Content::text("The engine might compose elaborate pieces of music"),
+            Content::text("All tests passed. Time for coffee."),
             false,
         ),
         status(
@@ -3446,7 +3453,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
                 log.sort_by_key(|message| std::cmp::Reverse(message.timestamp));
                 if part == "calls-info" {
-                    // The newest row, Ada's two missed calls, picked: her
+                    // The newest row, Linux's two missed calls, picked: his
                     // chat opens at the call, filed among its messages.
                     let (chat, id) = (log[0].chat.clone(), log[0].id.clone());
                     if let Some(conversation) = app.conversations.get_mut(&chat) {
@@ -3855,7 +3862,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "toasts" => {
                 app.toast("History loaded");
                 app.toast_error(
-                    "Could not open the attachment: No application knows how to open \"Notes on the Engine.pdf\" (error -10814)",
+                    "Could not open the attachment: No application knows how to open \"Kernel release notes.pdf\" (error -10814)",
                 );
             }
             "delete-chat" => {
@@ -4149,12 +4156,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 };
             }
             "syncing" => app.syncing = true,
-            // Ada shares where she is now.
+            // Linux shares where he is now.
             "live" => {
-                let ada = SAMPLES[0].id;
+                let linux = SAMPLES[0].id;
                 let now = crate::util::now();
                 let mut row = message(
-                    ada,
+                    linux,
                     "ada-live-now",
                     false,
                     now - 60 * 12,
@@ -4175,7 +4182,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 row.thumbnail = Some(sample_map());
                 // Then a plain location of our own, without a preview.
                 let pinned = message(
-                    ada,
+                    linux,
                     "ada-location-now",
                     true,
                     now - 60 * 2,
@@ -4186,11 +4193,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         address: None,
                     },
                 );
-                if let Some(conversation) = app.conversations.get_mut(ada) {
+                if let Some(conversation) = app.conversations.get_mut(linux) {
                     conversation.messages.push(row);
                     conversation.messages.push(pinned);
                 }
-                app.open_chat = Some(ada.to_owned());
+                app.open_chat = Some(linux.to_owned());
                 app.scroll_to_bottom = true;
             }
             // Our phone shares a live location in our own chat, masked from
@@ -4940,7 +4947,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.sticker_view = app.stickers_received.first().and_then(|path| {
                     let info = crate::sticker_meta::StickerInfo {
                         pack_name: "Good dogs".into(),
-                        publisher: "Ada Lovelace".into(),
+                        publisher: SAMPLES[0].name.into(),
                         emojis: vec!["🐶".into()],
                         ..Default::default()
                     };
@@ -5486,7 +5493,7 @@ pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
     }
 }
 
-/// A call in the Rust Berlin group, started by Jonas: Mira, Tom and Ada are
+/// A call in the Rust Berlin group, started by Jonas: Mira, Tom and Linux are
 /// on it, and Squidward was asked and has not joined.
 pub fn group_call_sample(app: &mut App, incoming: bool, video: bool) {
     call_sample(app, incoming, video);
@@ -5619,18 +5626,20 @@ pub(crate) mod tests {
         assert!(app.chats.iter().any(|chat| chat.is_channel()));
         assert!(app.chats.iter().any(|chat| chat.archived));
         assert!(app.chats.iter().any(|chat| chat.pinned));
-        let ada = app.conversations.get(sample_ids()[0]).expect("first chat");
+        let linux = app.conversations.get(sample_ids()[0]).expect("first chat");
         assert!(
-            ada.messages
+            linux
+                .messages
                 .iter()
                 .any(|m| matches!(m.content, Content::Image { .. }))
         );
         assert!(
-            ada.messages
+            linux
+                .messages
                 .iter()
                 .any(|m| matches!(m.content, Content::Revoked))
         );
-        assert!(ada.messages.iter().any(|m| m.quoted.is_some()));
+        assert!(linux.messages.iter().any(|m| m.quoted.is_some()));
     }
 
     #[test]
