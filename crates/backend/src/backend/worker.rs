@@ -451,6 +451,12 @@ pub async fn run(
                             break;
                         }
                         Some(Command::Shutdown) | None => return,
+                        // There is nothing to clear the chats with, and the
+                        // lock screen waits to hear so.
+                        Some(Command::Unlink) => {
+                            let _ = events.send(Event::UnlinkRefused);
+                            waker.wake();
+                        }
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
                         Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,

@@ -90,3 +90,53 @@ pub(super) async fn offline_client(directory: &tempfile::TempDir) -> Arc<Client>
         .unwrap();
     client
 }
+
+#[tokio::test]
+async fn a_logout_says_whether_the_chats_are_gone() {
+    for kept in [false, true] {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        if kept {
+            worker.archive.execute_for_tests("PRAGMA query_only = ON");
+        }
+        worker.on_logged_out().await;
+        let said: Vec<Event> = events
+            .try_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    Event::ChatsKept(_) | Event::Link(LinkStatus::LoggedOut)
+                )
+            })
+            .collect();
+        assert!(
+            matches!(said[..], [Event::ChatsKept(said), Event::Link(_)] if said == kept),
+            "{kept}"
+        );
+    }
+}
+
+/// The lock screen would wait for its answer forever.
+#[tokio::test]
+async fn an_archive_that_does_not_open_at_the_start_refuses_to_unlink() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = crate::paths::AppDirs::under(root.path()).as_account();
+    std::fs::write(&dirs.state, b"blocked").unwrap();
+    let (commands, inbox) = mpsc::unbounded_channel();
+    let (events, received) = std::sync::mpsc::channel();
+    commands.send(Command::Unlink).unwrap();
+    commands.send(Command::Shutdown).unwrap();
+    run(
+        dirs,
+        Default::default(),
+        events,
+        commands,
+        inbox,
+        Waker::default(),
+    )
+    .await;
+    assert!(
+        received
+            .try_iter()
+            .any(|event| matches!(event, Event::UnlinkRefused))
+    );
+}

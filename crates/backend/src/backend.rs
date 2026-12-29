@@ -1953,6 +1953,12 @@ pub enum Event {
     PhoneSilent(String),
     /// The phone answered, or is no longer linked, after a `PhoneSilent`.
     PhoneAnswered,
+    /// Unlinking was refused: the archive cannot be read, so it could not be
+    /// cleared either.
+    UnlinkRefused,
+    /// Sent before `LinkStatus::LoggedOut`: whether the chats of the number
+    /// that was unlinked are still in the archive, which could not be cleared.
+    ChatsKept(bool),
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {
