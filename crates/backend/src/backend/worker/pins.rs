@@ -26,7 +26,7 @@ impl Worker {
         let session = self.stars.session;
         let commands = self.commands.clone();
         let now = crate::util::now();
-        let expires_at = duration.map_or(0, |d| now.saturating_add(d.secs()));
+        let expires_at = duration.map_or(0, |d| d.expires_at(now));
         if pinned && self.archive.pin_full(&chat, &id, now).unwrap_or(true) {
             self.emit(Event::Error(
                 "This chat already has three pinned messages".to_owned(),
@@ -116,8 +116,7 @@ impl Worker {
         let duration = base
             .message_context_info
             .as_option()
-            .and_then(|context| context.message_add_on_duration_in_secs)
-            .unwrap_or(0);
+            .and_then(|context| context.message_add_on_duration_in_secs);
         let Some((id, pinned, duration)) = pin_action(pin, duration) else {
             return;
         };
@@ -127,13 +126,8 @@ impl Worker {
             sender: sender.to_owned(),
         };
         let written = if pinned {
-            let secs = if duration == 0 {
-                PIN_SECS
-            } else {
-                i64::from(duration)
-            };
             self.archive
-                .pin_from(chat, &id, at, at.saturating_add(secs), &by)
+                .pin_from(chat, &id, at, pin_expiry(at, duration), &by)
         } else {
             // The notice names whoever made it, so an unpin keeps it too.
             self.archive.set_pin(chat, &id, false, at, 0, &by)

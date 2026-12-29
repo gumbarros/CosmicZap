@@ -710,7 +710,7 @@ pub fn pin_duration_label(
     match duration {
         PinDuration::Hours24 => crate::i18n::gettext(locale, "24 hours"),
         PinDuration::Days7 => crate::i18n::gettext(locale, "7 days"),
-        PinDuration::Days30 => crate::i18n::gettext(locale, "30 days"),
+        PinDuration::Always => crate::i18n::gettext(locale, "Always"),
     }
 }
 

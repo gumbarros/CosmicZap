@@ -525,16 +525,11 @@ impl Worker {
             let had_pins = !chat.pins.is_empty();
             for pin in chat.pins {
                 let written = if pin.pinned {
-                    let secs = if pin.duration_secs == 0 {
-                        PIN_SECS
-                    } else {
-                        i64::from(pin.duration_secs)
-                    };
                     self.archive.pin_from(
                         &id,
                         &pin.target,
                         pin.at,
-                        pin.at.saturating_add(secs),
+                        pin_expiry(pin.at, pin.duration_secs),
                         &pin.pinner,
                     )
                 } else {

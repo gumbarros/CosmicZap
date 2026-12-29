@@ -192,14 +192,21 @@ pub const PINNED_CHATS: usize = 3;
 /// WhatsApp Plus raises the limit to twenty.
 pub const PLUS_PINNED_CHATS: usize = 20;
 
-/// Seven days: fallback pin length when a synced pin carries no duration.
-const PIN_SECS: i64 = crate::model::PinDuration::Days7.secs();
+/// When a pin made at `at` ends. WhatsApp writes "Always" as a duration of
+/// zero, so that one never does; only a pin without a duration falls back.
+fn pin_expiry(at: i64, duration: Option<u32>) -> i64 {
+    match duration {
+        Some(0) => i64::MAX,
+        Some(secs) => at.saturating_add(i64::from(secs)),
+        None => crate::model::PinDuration::Days7.expires_at(at),
+    }
+}
 
 fn wire_pin_duration(duration: crate::model::PinDuration) -> PinDuration {
     match duration {
         crate::model::PinDuration::Hours24 => PinDuration::Hours24,
         crate::model::PinDuration::Days7 => PinDuration::Days7,
-        crate::model::PinDuration::Days30 => PinDuration::Days30,
+        crate::model::PinDuration::Always => PinDuration::Always,
     }
 }
 /// Says in the log whether WhatsApp lets this device start calls, and group

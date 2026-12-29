@@ -1182,7 +1182,7 @@ async fn a_pin_answer_from_the_previous_account_does_not_write() {
 }
 
 #[test]
-fn wire_pin_duration_matches_all_three_whatsapp_lengths() {
+fn wire_pin_duration_matches_all_three_whatsapp_choices() {
     assert!(matches!(
         wire_pin_duration(crate::model::PinDuration::Hours24),
         PinDuration::Hours24
@@ -1192,12 +1192,12 @@ fn wire_pin_duration_matches_all_three_whatsapp_lengths() {
         PinDuration::Days7
     ));
     assert!(matches!(
-        wire_pin_duration(crate::model::PinDuration::Days30),
-        PinDuration::Days30
+        wire_pin_duration(crate::model::PinDuration::Always),
+        PinDuration::Always
     ));
-    assert_eq!(crate::model::PinDuration::Hours24.secs(), 86_400);
-    assert_eq!(crate::model::PinDuration::Days7.secs(), 604_800);
-    assert_eq!(crate::model::PinDuration::Days30.secs(), 2_592_000);
+    assert_eq!(crate::model::PinDuration::Hours24.expires_at(5), 86_405);
+    assert_eq!(crate::model::PinDuration::Days7.expires_at(5), 604_805);
+    assert_eq!(crate::model::PinDuration::Always.expires_at(5), i64::MAX);
 }
 
 #[tokio::test]
@@ -1233,7 +1233,7 @@ async fn set_pin_computes_and_persists_expiry_for_each_duration() {
             } => {
                 assert_eq!(got_duration, Some(duration));
                 assert_eq!(at, AT);
-                assert_eq!(expires_at, AT + duration.secs());
+                assert_eq!(expires_at, duration.expires_at(AT));
                 assert_eq!(got_generation, generation);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -1246,13 +1246,13 @@ async fn set_pin_computes_and_persists_expiry_for_each_duration() {
                 at: AT + index as i64,
                 generation,
                 session: worker.stars.session,
-                expires_at: AT + duration.secs(),
+                expires_at: duration.expires_at(AT),
                 result: Ok(()),
             })
             .await;
         let pins = worker.archive.chat_pins(CHAT, AT).unwrap();
         assert_eq!(pins.len(), 1);
-        assert_eq!(pins[0].expires_at, AT + duration.secs());
+        assert_eq!(pins[0].expires_at, duration.expires_at(AT));
         assert!(
             events.try_iter().any(|event| matches!(
                 event,

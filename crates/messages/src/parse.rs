@@ -655,8 +655,8 @@ pub fn album_media(base: &wa::Message, mut media: Media) -> Media {
 /// The message a pin names, whether it pins or unpins it, and for how long.
 pub fn pin_action(
     pin: &wa::message::PinInChatMessage,
-    duration: u32,
-) -> Option<(String, bool, u32)> {
+    duration: Option<u32>,
+) -> Option<(String, bool, Option<u32>)> {
     let id = pin
         .key
         .as_option()

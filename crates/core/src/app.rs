@@ -4644,8 +4644,8 @@ impl App {
                         Some(crate::model::PinDuration::Days7) => {
                             crate::i18n::gettext(self.locale, "Pinned for 7 days")
                         }
-                        Some(crate::model::PinDuration::Days30) => {
-                            crate::i18n::gettext(self.locale, "Pinned for 30 days")
+                        Some(crate::model::PinDuration::Always) => {
+                            crate::i18n::gettext(self.locale, "Pinned until someone unpins it")
                         }
                         None => crate::i18n::gettext(self.locale, "Pin removed"),
                     };
@@ -21252,8 +21252,8 @@ mod tests {
             ),
             (Some(crate::model::PinDuration::Days7), "Pinned for 7 days"),
             (
-                Some(crate::model::PinDuration::Days30),
-                "Pinned for 30 days",
+                Some(crate::model::PinDuration::Always),
+                "Pinned until someone unpins it",
             ),
             (None, "Pin removed"),
         ] {

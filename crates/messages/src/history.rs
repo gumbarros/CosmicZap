@@ -84,7 +84,8 @@ pub struct HistoryPollUpdate {
 pub struct HistoryPin {
     pub target: String,
     pub pinned: bool,
-    pub duration_secs: u32,
+    /// Zero means always. An absent duration uses the default.
+    pub duration_secs: Option<u32>,
     pub at: i64,
     /// Who pinned it, for the notice the chat shows.
     pub pinner: Pinner,
@@ -415,8 +416,7 @@ pub fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             let duration = base
                 .message_context_info
                 .as_option()
-                .and_then(|context| context.message_add_on_duration_in_secs)
-                .unwrap_or(0);
+                .and_then(|context| context.message_add_on_duration_in_secs);
             if let Some((target, pinned, duration_secs)) = pin_action(pin, duration) {
                 pins.push(HistoryPin {
                     target,
@@ -681,8 +681,7 @@ pub(crate) fn read_attached_history_pins(
                 pin.sender_timestamp_ms,
                 pin.message_add_on_context_info
                     .as_option()
-                    .and_then(duration_of)
-                    .unwrap_or(0),
+                    .and_then(duration_of),
                 pin.key.as_option(),
             ));
         }
@@ -720,8 +719,7 @@ pub(crate) fn read_attached_history_pins(
                     .message_context_info
                     .as_option()
                     .and_then(|context| context.message_add_on_duration_in_secs)
-            })
-            .unwrap_or(0);
+            });
         pins.extend(snapshot_pin(
             pinned,
             add_on.server_timestamp_ms,

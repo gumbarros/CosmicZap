@@ -32,12 +32,15 @@ fn target_pin() -> wa::message::PinInChatMessage {
 fn pin_action_reads_the_target_and_unpin_type() {
     let pin = target_pin();
     assert_eq!(
-        pin_action(&pin, 604_800),
-        Some(("target".into(), true, 604_800))
+        pin_action(&pin, Some(604_800)),
+        Some(("target".into(), true, Some(604_800)))
     );
     let mut unpin = pin;
     unpin.r#type = Some(wa::message::pin_in_chat_message::Type::UnpinForAll);
-    assert_eq!(pin_action(&unpin, 0), Some(("target".into(), false, 0)));
+    assert_eq!(
+        pin_action(&unpin, Some(0)),
+        Some(("target".into(), false, Some(0)))
+    );
 }
 
 #[test]
@@ -73,7 +76,7 @@ fn history_reads_a_pin_without_showing_it_as_a_message() {
     assert_eq!(parsed.pins.len(), 1);
     assert_eq!(parsed.pins[0].target, "target");
     assert!(parsed.pins[0].pinned);
-    assert_eq!(parsed.pins[0].duration_secs, 604_800);
+    assert_eq!(parsed.pins[0].duration_secs, Some(604_800));
     assert!(
         parsed.pins[0].pinner.by_me,
         "the notice says who pinned it, and this one is ours"
@@ -686,4 +689,65 @@ fn listable_archive_changes_are_reported_once_and_others_are_not() {
     assert!(changes(&events).is_empty(), "a deleted plain text");
     assert!(worker.empty_chat(PEER, i64::MAX, false, false));
     assert_eq!(changes(&events), [PEER], "a cleared chat");
+}
+/// WhatsApp's "Always" is a duration of zero, said out loud. A pin that
+/// says nothing about its length still ends after seven days.
+#[test]
+fn a_pin_made_to_last_always_does_not_end_after_a_week() {
+    let now = crate::util::now();
+    let made = now - 30 * 86_400;
+    let context = |duration| {
+        let mut context = wa::MessageContextInfo::default();
+        context.message_add_on_duration_in_secs = duration;
+        MessageField::some(context)
+    };
+    let pinned = |worker: &Worker| worker.archive.chat_pins(PEER, now).unwrap().len();
+    for (duration, expected) in [(Some(0), 1), (None, 0), (Some(86_400), 0)] {
+        let mut body = wa::Message::default();
+        body.conversation = Some("A pinned message".into());
+        let target = history_entry(PEER, "target", false, None, body, vec![], None);
+        let mut action = wa::Message::default();
+        action.pin_in_chat_message = MessageField::some(target_pin());
+        action.message_context_info = context(duration);
+
+        // Pinned while CosmicZap was connected.
+        let (mut worker, _, _, _) = worker();
+        file_history_entries(&mut worker, vec![target.clone()]);
+        worker.ingest_pin(PEER, &target_pin(), &action, made, PEER, false);
+        assert_eq!(pinned(&worker), expected, "live, {duration:?}");
+
+        // From the phone's history, as a message of its own.
+        let (mut worker, _, _, _) = self::worker();
+        let mut entry = history_entry(PEER, "pin", false, None, action.clone(), vec![], None);
+        entry.message.get_or_insert_default().message_timestamp = Some(made as u64);
+        file_history_entries(&mut worker, vec![target.clone(), entry]);
+        assert_eq!(pinned(&worker), expected, "history, {duration:?}");
+
+        // From the phone's history, attached to the message it pins.
+        let mut attached = target.clone();
+        let info = attached.message.get_or_insert_default();
+        info.pin_in_chat = MessageField::some({
+            let mut pin = wa::PinInChat::default();
+            pin.r#type = Some(wa::pin_in_chat::Type::PinForAll);
+            pin.server_timestamp_ms = Some(made * 1000);
+            let mut context = wa::MessageAddOnContextInfo::default();
+            context.message_add_on_duration_in_secs = duration;
+            pin.message_add_on_context_info = MessageField::some(context);
+            pin
+        });
+        let mut add_on_entry = target;
+        let info = add_on_entry.message.get_or_insert_default();
+        info.message_add_ons.push({
+            let mut add_on = wa::MessageAddOn::default();
+            add_on.message_add_on_type = Some(wa::message_add_on::MessageAddOnType::PinInChat);
+            add_on.message_add_on = MessageField::some(action);
+            add_on.server_timestamp_ms = Some(made * 1000);
+            add_on
+        });
+        for (format, entry) in [("attached", attached), ("add-on", add_on_entry)] {
+            let (mut worker, _, _, _) = self::worker();
+            file_history_entries(&mut worker, vec![entry]);
+            assert_eq!(pinned(&worker), expected, "{format}, {duration:?}");
+        }
+    }
 }
