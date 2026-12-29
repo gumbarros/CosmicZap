@@ -12,9 +12,9 @@ use cosmiczap_core::ui::rail::Destination;
 /// The column every icon and avatar is centred in, under the header's own
 /// sidebar button.
 pub(super) const WIDTH: f32 = 56.0;
-/// The rail standing in for the chat list: room for its scrollbar beside the
-/// avatars.
-const COMPACT_WIDTH: f32 = 64.0;
+/// The space beside the icon column balances the window inset and fits the
+/// compact chat list's scrollbar.
+pub(super) const RAIL_WIDTH: f32 = WIDTH + 8.0;
 
 /// Centres `face` in the icon column, whatever the rail's width.
 pub(super) fn centred<'a>(face: impl Into<Element<'a>>) -> Element<'a> {
@@ -66,7 +66,7 @@ pub fn view(model: &Model) -> Element<'_> {
         )
         .push(centred(accounts::button(model)));
     widget::container(column)
-        .width(Length::Fixed(if compact { COMPACT_WIDTH } else { WIDTH }))
+        .width(Length::Fixed(RAIL_WIDTH))
         .height(Length::Fill)
         .padding([8, 0])
         .into()
