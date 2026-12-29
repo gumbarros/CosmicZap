@@ -172,6 +172,10 @@ pub struct Conversation {
     pub phone_misses: u32,
     /// Whether messages arrived after the latest phone request.
     pub phone_delivered: bool,
+    /// Whether the latest request brought nothing. A short chat would ask
+    /// again for as long as it is open, so from then on only the reader asks,
+    /// until the chat is opened again or the phone reconnects.
+    pub phone_quiet: bool,
     /// The height each row last took, keyed by message id, so the transcript
     /// can skip rows far from the viewport instead of laying them out.
     pub rows: HashMap<String, RowHeight>,
@@ -1908,11 +1912,23 @@ impl App {
     }
 
     /// Unread chats across every account, for the taskbar and the tray. A
-    /// muted account is left out, as a muted chat is.
+    /// muted account is left out beside one that notifies, as a muted chat
+    /// is. With notifications off everywhere the count is all that tells of a
+    /// message, so every account counts (#865). An account that is not linked
+    /// has nothing to notify of, so it does not decide.
     pub fn unread_chat_count_everywhere(&self) -> u32 {
+        let any_notifies = self.accounts.iter().enumerate().any(|(index, account)| {
+            let adding = self.adding_account && index == self.active && !account.is_linked();
+            // One whose archive did not open is linked all the same.
+            let unlinked = matches!(
+                account.link,
+                LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+            );
+            account.settings.notifications && !adding && !unlinked
+        });
         self.accounts
             .iter()
-            .filter(|account| account.settings.notifications)
+            .filter(|account| account.settings.notifications || !any_notifies)
             .map(Account::unread_chat_count)
             .fold(0, u32::saturating_add)
     }
@@ -2727,7 +2743,8 @@ impl App {
         let Some(chat) = self.chat(chat_id) else {
             return;
         };
-        if !notification_eligible(chat, crate::util::now(), message.timestamp) {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !notification_eligible(chat, crate::util::now(), message.timestamp, for_us) {
             return;
         }
         if self.reading_chat(chat_id, self.window_focused) {
@@ -2812,7 +2829,8 @@ impl App {
             return;
         };
         let now = crate::util::now();
-        if !chat_notifiable(chat, now) || now - message.timestamp > max_age {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !chat_notifiable(chat, now, for_us) || now - message.timestamp > max_age {
             return;
         }
         if self.reading_chat(chat_id, window_focused) {
@@ -2821,7 +2839,6 @@ impl App {
         // A chat notifies once for a burst of messages, and a limited chat
         // once for ten minutes; opening it ends the wait. A mention of us or
         // a reply to us always notifies and leaves the wait alone.
-        let for_us = chat.is_group() && self.addresses_us(message);
         let quiet = if for_us {
             crate::notify::Quiet::Never
         } else if self
@@ -5415,6 +5432,7 @@ impl App {
                 conversation.phone_explicit = false;
                 conversation.phone_exhausted = !more;
                 conversation.phone_answered = Some(Instant::now());
+                conversation.phone_quiet = !conversation.phone_delivered;
                 if conversation.phone_delivered {
                     conversation.phone_misses = 0;
                 } else {
@@ -6053,6 +6071,7 @@ impl App {
             LinkStatus::Connected => {
                 self.clear_connection_error();
                 for conversation in self.conversations.values_mut() {
+                    conversation.phone_quiet = false;
                     for message in &mut conversation.messages {
                         if let Content::Poll { state, .. } = &mut message.content {
                             state.refresh_needed = true;
@@ -7214,7 +7233,7 @@ impl App {
         let Some(conversation) = account.conversations.get_mut(chat) else {
             return false;
         };
-        if conversation.phone_exhausted {
+        if conversation.phone_exhausted || (!explicit && conversation.phone_quiet) {
             return false;
         }
         if conversation.fetching_phone {
@@ -7534,6 +7553,9 @@ impl App {
             if let Some(conversation) = self.conversations.get_mut(&id) {
                 conversation.key_scroll = None;
             }
+        }
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.phone_quiet = false;
         }
         self.emoji_start = None;
         self.mention_start = None;
@@ -13866,12 +13888,15 @@ impl PendingMaximize {
     }
 }
 
-fn chat_notifiable(chat: &Chat, now: i64) -> bool {
-    !chat.archived && chat.unread > 0 && !chat.muted(now) && !chat.locked
+/// Whether a chat may notify of a message. One `for_us`, a mention of us or a
+/// reply to us in a group, notifies from a muted or archived group too, as on
+/// WhatsApp (#1564); a locked chat never does.
+fn chat_notifiable(chat: &Chat, now: i64, for_us: bool) -> bool {
+    chat.unread > 0 && !chat.locked && (for_us || !chat.archived && !chat.muted(now))
 }
 
-fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
-    chat_notifiable(chat, now) && now - message_at <= NOTIFY_MAX_AGE
+fn notification_eligible(chat: &Chat, now: i64, message_at: i64, for_us: bool) -> bool {
+    chat_notifiable(chat, now, for_us) && now - message_at <= NOTIFY_MAX_AGE
 }
 
 mod calls;
@@ -16863,8 +16888,47 @@ mod tests {
         app.accounts[1].settings.notifications = false;
         assert_eq!(app.unread_chat_count_everywhere(), 1);
         assert_eq!(app.unread_chat_count_elsewhere(), 0);
+        // With notifications off everywhere, the badge still counts (#865).
         app.accounts[0].settings.notifications = false;
-        assert_eq!(app.unread_chat_count_everywhere(), 0);
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        assert_eq!(app.unread_chat_count_elsewhere(), 0);
+
+        // An account being added starts with notifications on, but notifies
+        // of nothing until it is linked.
+        let adding = Account::detached(
+            &AppDirs::under(directory.path()),
+            AccountId::parse("3").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        assert!(adding.settings.notifications && !adding.is_linked());
+        app.accounts.push(adding);
+        app.active = 2;
+        app.adding_account = true;
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        app.accounts[2].link = LinkStatus::Connected;
+        assert_eq!(app.unread_chat_count_everywhere(), 0, "it notifies now");
+
+        // Linked but unreadable still counts as linked; unlinked does not.
+        app.active = 0;
+        app.adding_account = false;
+        for (link, unread) in [
+            (LinkStatus::Starting, 0),
+            (
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                },
+                3,
+            ),
+            (LinkStatus::Failed("no archive".into()), 0),
+            (LinkStatus::LoggedOut, 3),
+        ] {
+            app.accounts[2].link = link.clone();
+            assert_eq!(app.unread_chat_count_everywhere(), unread, "{link:?}");
+        }
     }
 
     /// The switcher's bell mutes one account without showing it: that
@@ -17738,6 +17802,67 @@ mod tests {
         assert_eq!(asked(), [true], "the reader's link still asks");
     }
 
+    /// A chat with a single message has nothing older, and a phone often
+    /// leaves the question unanswered: asking on its own once is enough, or
+    /// its spinner comes back for as long as the chat is open (#1581).
+    #[test]
+    fn a_silent_phone_is_asked_again_only_by_the_reader() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        app.link = LinkStatus::Connected;
+        app.account_mut().settings.history_prefetch = true;
+        let chat = "4915700000007@s.whatsapp.net";
+        app.chats
+            .push(Chat::new(chat.into(), "Note to self".into()));
+        app.open_chat(chat.into());
+        let conversation = app.conversations.get_mut(chat).unwrap();
+        conversation.merge(vec![message(chat, "only", 100)], false);
+        conversation.complete = true;
+        let mut asked = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::FetchOlder { explicit, .. } => Some(explicit),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let unanswered = |app: &mut App| {
+            let chat = chat.into();
+            let (more, silent) = (true, false);
+            let answer = Event::OlderFetched { chat, more, silent };
+            events.send(answer).unwrap();
+            app.handle_events();
+            let conversation = app.conversations.get_mut("4915700000007@s.whatsapp.net");
+            let conversation = conversation.unwrap();
+            conversation.complete = true;
+            conversation.phone_answered = None;
+        };
+
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "a short chat asks on its own");
+        unanswered(&mut app);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false; 0], "and only once");
+        app.fetch_older(chat, true);
+        assert_eq!(asked(), [true], "the reader still can");
+        unanswered(&mut app);
+
+        app.open_chat(chat.into());
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "opening the chat again asks again");
+        unanswered(&mut app);
+        app.handle_link(LinkStatus::Connected, true);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "and so does a new connection");
+
+        // A phone that does send messages is asked for the ones before them.
+        app.conversations.get_mut(chat).unwrap().phone_delivered = true;
+        unanswered(&mut app);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false]);
+    }
+
     /// The reader's scroll is spent by the request it sends: when the phone's
     /// cooldown repaints the link, a stale intent must not ask again (#842).
     #[test]
@@ -18106,11 +18231,31 @@ mod tests {
             chat.unread = 1;
 
             chat.archived = true;
-            assert!(!notification_eligible(&chat, now, now), "{id} archived");
+            assert!(
+                !notification_eligible(&chat, now, now, false),
+                "{id} archived"
+            );
 
             chat.archived = false;
-            assert!(notification_eligible(&chat, now, now), "{id} unarchived");
+            assert!(
+                notification_eligible(&chat, now, now, false),
+                "{id} unarchived"
+            );
         }
+    }
+
+    #[test]
+    fn a_message_for_us_notifies_from_a_muted_or_archived_group() {
+        let now = crate::util::now();
+        let mut chat = Chat::new("2@g.us".into(), "Fixture".into());
+        chat.unread = 1;
+        chat.muted_until = Some(i64::MAX);
+        assert!(!notification_eligible(&chat, now, now, false));
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.archived = true;
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.locked = true;
+        assert!(!notification_eligible(&chat, now, now, true));
     }
 
     /// A chat whose album holds `count` pictures.
@@ -30052,6 +30197,69 @@ mod app_lock_tests {
         );
         app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_secs(1));
         assert!(app.notifications.shown.is_empty());
+    }
+
+    /// A mention of us and a reply to us get all the way to a notification
+    /// from a muted or archived group; other messages there, and anything in
+    /// a locked one, stay quiet (#1564).
+    #[test]
+    fn a_muted_or_archived_group_notifies_only_of_messages_for_us() {
+        const GROUP: &str = "2@g.us";
+        const ME: &str = "15550009999@s.whatsapp.net";
+        let shown = |change: fn(&mut Chat), message: fn(&mut Message)| {
+            let mut app = unlocked_app();
+            app.me = Some(ME.into());
+            let mut incoming = Message {
+                chat: GROUP.into(),
+                ..incoming(&mut app)
+            };
+            message(&mut incoming);
+            let mut group = Chat::new(GROUP.into(), "Engineers".into());
+            group.unread = 1;
+            change(&mut group);
+            app.chats.push(group);
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: GROUP.into(),
+                    message: Box::new(incoming),
+                    notify: true,
+                },
+                true,
+            );
+            app.flush_pending_notifications(
+                Instant::now() + READ_SYNC_GRACE + Duration::from_secs(1),
+            );
+            app.notifications.shown.len()
+        };
+        let plain: fn(&mut Message) = |_| {};
+        let mention: fn(&mut Message) = |message| {
+            message.mentions = vec![crate::model::MentionRef {
+                user: "15550009999".into(),
+                id: ME.into(),
+            }];
+        };
+        let reply: fn(&mut Message) = |message| {
+            message.quoted = Some(crate::model::Quoted {
+                chat: None,
+                id: "ours".into(),
+                sender: ME.into(),
+                sender_name: None,
+                summary: "Is it ready?".into(),
+                labelled: Some(false),
+                mentions: Vec::new(),
+            });
+        };
+        let muted: fn(&mut Chat) = |chat| chat.muted_until = Some(i64::MAX);
+        let archived: fn(&mut Chat) = |chat| chat.archived = true;
+        let locked: fn(&mut Chat) = |chat| chat.locked = true;
+        for quiet in [muted, archived] {
+            assert_eq!(shown(quiet, plain), 0);
+            assert_eq!(shown(quiet, mention), 1);
+            assert_eq!(shown(quiet, reply), 1);
+        }
+        for message in [plain, mention, reply] {
+            assert_eq!(shown(locked, message), 0);
+        }
     }
 
     #[test]
