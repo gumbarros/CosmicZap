@@ -553,6 +553,7 @@ pub async fn run(
             && archive
                 .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete")
                 .is_ok());
+    let favorite_chats = favorite_chats::FavoriteChats::at_start(&archive);
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         locale,
@@ -661,7 +662,7 @@ pub async fn run(
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
-        favorite_chats: Default::default(),
+        favorite_chats,
         poll_decrypting: 0,
         poll_history: Default::default(),
         poll_sending: HashSet::new(),
