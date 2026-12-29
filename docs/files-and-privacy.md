@@ -49,6 +49,13 @@ desktop, which may keep them; **Notification preview** decides what they say.
 people at this computer out of your chats. It does not encrypt anything beyond
 the archive, and somebody who can edit your files can remove it.
 
+If you forget the password, **Unlink this computer** on the lock screen
+unlinks every account and deletes its local chats. The lock stays on if an
+archive cannot be opened or cleared. Unlock or restore your keyring if needed,
+restart CosmicZap and try again.
+
+![Recovery instructions when the archive cannot be opened](app-lock-refused.png)
+
 ## Deleting everything
 
 1. **Settings > Account > Unlink this computer**, for each number.
