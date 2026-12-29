@@ -165,7 +165,7 @@ const SAMPLES: &[Sample] = &[
     },
     Sample {
         id: "120363011122233344@g.us",
-        name: "Morroco Trip",
+        name: "Morocco Trip",
         minutes_ago: 60 * 5,
         unread: 0,
         pinned: false,
@@ -582,13 +582,13 @@ pub fn populate(app: &mut App) {
                 .map(|(id, _)| (*id).to_owned())
                 .chain(std::iter::once(ME.to_owned()))
                 .collect();
-            chat.read_only = sample.name == "Morroco Trip";
+            chat.read_only = sample.name == "Morocco Trip";
             // Rust Berlin lets every member edit its info, Family is locked
-            // but we are an admin, and Morroco Trip is locked for us.
+            // but we are an admin, and Morocco Trip is locked for us.
             chat.info_locked = Some(sample.name != "Rust Berlin");
             chat.admin = sample.name == "Family";
             // Family is ours to run, with Mira as a second admin; Rust Berlin
-            // lets its members add people and share its link; Morroco Trip
+            // lets its members add people and share its link; Morocco Trip
             // is Tom's announcement group.
             chat.group_settings = Some(match sample.name {
                 "Family" => crate::model::GroupSettings {

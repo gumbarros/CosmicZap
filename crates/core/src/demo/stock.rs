@@ -120,7 +120,7 @@ const AVATARS: [(&str, &[u8]); 14] = [
     avatar!("972501234567@s.whatsapp.net", "cat.jpg"),  // Yael
     avatar!("120363012345678901@g.us", "berlin.jpg"),   // Rust Berlin
     avatar!("120363098765432109@g.us", "bread.jpg"),    // Family
-    avatar!("120363011122233344@g.us", "morocco.jpg"),  // Morroco Trip
+    avatar!("120363011122233344@g.us", "morocco.jpg"),  // Morocco Trip
     avatar!("120363055566677788@newsletter", "crab.jpg"), // Rust Weekly
 ];
 
