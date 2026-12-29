@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{OwnedVariant, Variant};
 
 const UNKNOWN: u8 = 0;
 const DARK: u8 = 1;
@@ -33,7 +33,12 @@ impl SystemAppearance {
         let spawned = std::thread::Builder::new()
             .name("cosmiczap-appearance".to_owned())
             .spawn(move || {
-                if let Err(error) = watch(&shared, &wake) {
+                if let Err(error) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(zbus::Error::from)
+                    .and_then(|rt| rt.block_on(watch(&shared, &wake)))
+                {
                     log::debug!("the desktop's colour scheme is unavailable: {error}");
                 }
             });
@@ -61,27 +66,33 @@ impl SystemAppearance {
     }
 }
 
-fn watch(scheme: &AtomicU8, wake: &dyn Fn()) -> zbus::Result<()> {
-    let connection = zbus::blocking::Connection::session()?;
-    let proxy = zbus::blocking::Proxy::new(
+async fn watch(scheme: &AtomicU8, wake: &dyn Fn()) -> zbus::Result<()> {
+    use futures_util::StreamExt;
+    let connection = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(
         &connection,
         "org.freedesktop.portal.Desktop",
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.Settings",
-    )?;
+    )
+    .await?;
     // Subscribe before reading, so a change in between is not missed.
-    let changes = proxy.receive_signal_with_args("SettingChanged", &[(0, NAMESPACE)])?;
+    let mut changes = proxy
+        .receive_signal_with_args("SettingChanged", &[(0, NAMESPACE)])
+        .await?;
     // `ReadOne` arrived in version 2 of the interface; `Read` wraps the
     // same answer in one more variant.
-    let current: zbus::Result<OwnedValue> = proxy
-        .call("ReadOne", &(NAMESPACE, KEY))
-        .or_else(|_| proxy.call("Read", &(NAMESPACE, KEY)));
+    let current: zbus::Result<OwnedVariant> = match proxy.call("ReadOne", &(NAMESPACE, KEY)).await {
+        Ok(value) => Ok(value),
+        Err(_) => proxy.call("Read", &(NAMESPACE, KEY)).await,
+    };
     if let Some(value) = current.ok().as_deref().and_then(color_scheme) {
         publish(scheme, value, wake);
     }
-    for message in changes {
-        let Ok((namespace, key, value)) =
-            message.body().deserialize::<(String, String, OwnedValue)>()
+    while let Some(message) = changes.next().await {
+        let Ok((namespace, key, value)) = message
+            .body()
+            .deserialize::<(String, String, OwnedVariant)>()
         else {
             continue;
         };
@@ -109,10 +120,10 @@ fn stored(value: u32) -> u8 {
 }
 
 /// Unwraps the number from the one or two variants it arrives in.
-fn color_scheme(value: &Value<'_>) -> Option<u32> {
+fn color_scheme(value: &Variant<'_>) -> Option<u32> {
     match value {
-        Value::U32(value) => Some(*value),
-        Value::Value(inner) => color_scheme(inner),
+        Variant::U32(value) => Some(*value),
+        Variant::Variant(inner) => color_scheme(inner),
         _ => None,
     }
 }
@@ -123,12 +134,12 @@ mod tests {
 
     #[test]
     fn the_portals_answer_is_read_through_either_wrapping() {
-        assert_eq!(color_scheme(&Value::U32(1)), Some(1));
+        assert_eq!(color_scheme(&Variant::U32(1)), Some(1));
         assert_eq!(
-            color_scheme(&Value::Value(Box::new(Value::U32(2)))),
+            color_scheme(&Variant::Variant(Box::new(Variant::U32(2)))),
             Some(2)
         );
-        assert_eq!(color_scheme(&Value::Str("dark".into())), None);
+        assert_eq!(color_scheme(&Variant::Str("dark".into())), None);
     }
 
     #[test]

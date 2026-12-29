@@ -66,14 +66,17 @@ impl Worker {
         .into_iter()
         .flatten()
         {
-            if secret.len() != 32 || tried.contains(&secret) {
+            let Ok(key) = whatsapp_rust::MessageSecret::try_from(secret) else {
+                continue;
+            };
+            if tried.contains(&secret) {
                 continue;
             }
             tried.push(secret);
             let Ok(inner) = decrypt_secret_encrypted_with_fallback(
                 &edit.payload,
                 &edit.iv,
-                secret,
+                &key,
                 SecretEncKind::MessageEdit,
                 target,
                 &author,

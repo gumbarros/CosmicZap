@@ -9,7 +9,7 @@ async fn archive_sync_before_history_survives_replays() {
     let archive = wa_events::ArchiveUpdate::builder()
         .jid(PEER.parse().unwrap())
         .timestamp(time)
-        .from_full_sync(true)
+        .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
         .action(Box::new({
             let mut proto = wa::sync_action_value::ArchiveChatAction::default();
             proto.archived = Some(true);
@@ -215,7 +215,7 @@ async fn the_phones_keep_chats_archived_wins_over_settings() {
                 .unarchive_chats(unarchive)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::new(action))
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .build(),
         ))
     };
@@ -247,7 +247,9 @@ async fn link_preview_setting_follows_the_phone() {
                 .previews_disabled(true)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::new(action))
-                .from_full_sync(false)
+                .sync_origin(
+                    whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                )
                 .build(),
         )))
         .await;

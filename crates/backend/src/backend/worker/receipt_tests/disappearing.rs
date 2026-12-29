@@ -62,7 +62,7 @@ async fn group_timer_updates_work_before_history_and_keep_disable_versions() {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(timestamp).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 whatsapp_rust::wacore::stanza::groups::GroupNotificationAction::ephemeral()
                     .expiration(expiration)

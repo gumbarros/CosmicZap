@@ -17,7 +17,9 @@ async fn incoming_confirmation_is_recoverable_after_storage_failure() {
                 .from_me(true)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::default())
-                .from_full_sync(false)
+                .sync_origin(
+                    whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                )
                 .build(),
         )))
         .await;
@@ -77,7 +79,9 @@ async fn stale_incoming_deletion_does_not_repopulate_an_unlinked_archive() {
                 .from_me(true)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::default())
-                .from_full_sync(false)
+                .sync_origin(
+                    whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                )
                 .build(),
         ))
     };
@@ -132,7 +136,9 @@ async fn deletion_before_mapping_reconciles_the_original_copy() {
                 .from_me(true)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::default())
-                .from_full_sync(false)
+                .sync_origin(
+                    whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                )
                 .build(),
         )))
         .await;
@@ -191,7 +197,9 @@ async fn incoming_deletion_reconciles_all_known_aliases() {
                     .from_me(true)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::default())
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             )))
             .await;
@@ -409,7 +417,9 @@ async fn live_deletion_with_an_empty_range_removes_the_cached_chat() {
                         .into();
                         proto
                     }))
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             )))
             .await;
@@ -579,7 +589,9 @@ async fn phone_deletion_before_history_prevents_message_import() {
                     .from_me(false)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::default())
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .build(),
             ),
         ))
@@ -786,7 +798,9 @@ async fn own_group_deletion_keeps_other_messages_and_other_chats() {
                 .from_me(true)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::default())
-                .from_full_sync(false)
+                .sync_origin(
+                    whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                )
                 .build(),
         )))
         .await;
@@ -1090,7 +1104,7 @@ async fn a_late_star_event_does_not_cancel_the_inflight_request() {
         .message_id("m1".into())
         .from_me(false)
         .timestamp(now)
-        .from_full_sync(false)
+        .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
         .action(Box::new({
             let mut action = wa::sync_action_value::StarAction::default();
             action.starred = Some(false);

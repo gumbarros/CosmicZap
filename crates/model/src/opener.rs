@@ -158,11 +158,18 @@ mod linux {
 
     /// Asks the file manager to show the file selected in its folder.
     pub(super) fn show_items(path: &Path) -> Result<(), String> {
-        let uri = file_uri(path);
-        let connection = zbus::blocking::connection::Builder::session()
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
             .map_err(|error| error.to_string())?
+            .block_on(show_uri(file_uri(path)))
+    }
+
+    async fn show_uri(uri: String) -> Result<(), String> {
+        let connection = zbus::connection::Builder::session()
             .method_timeout(LAUNCH_GRACE)
             .build()
+            .await
             .map_err(|error| error.to_string())?;
         connection
             .call_method(
@@ -172,6 +179,7 @@ mod linux {
                 "ShowItems",
                 &(vec![uri.as_str()], ""),
             )
+            .await
             .map(|_| ())
             .map_err(|error| format!("the file manager: {error}"))
     }

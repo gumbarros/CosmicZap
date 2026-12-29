@@ -203,7 +203,7 @@ async fn group_lock_notices_apply_before_the_refresh() {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(action))
             .build();
         worker
@@ -245,7 +245,7 @@ async fn a_remove_notice_naming_us_leaves_the_group() {
             wa_events::GroupUpdate::builder()
                 .group_jid(group.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(
                     GroupNotificationAction::remove()
                         .participants(vec![participant])
@@ -292,7 +292,7 @@ async fn created_group_notice_files_the_chat() {
     let update = wa_events::GroupUpdate::builder()
         .group_jid(group.parse().unwrap())
         .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-        .is_lid_addressing_mode(false)
+        .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
         .action(Box::new(
             GroupNotificationAction::create()
                 .raw(Node::default())
@@ -321,7 +321,7 @@ async fn created_group_notice_respects_removal_and_newer_activity() {
             wa_events::GroupUpdate::builder()
                 .group_jid(group.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(
                     GroupNotificationAction::create()
                         .raw(Node::default())
@@ -428,7 +428,7 @@ async fn group_description_notices_change_and_remove_before_the_refresh() {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::description()
                     .id("fixture-description".into())
@@ -469,7 +469,7 @@ async fn group_description_notice_survives_an_earlier_metadata_answer() {
     let update = wa_events::GroupUpdate::builder()
         .group_jid(group.parse().unwrap())
         .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-        .is_lid_addressing_mode(false)
+        .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
         .action(Box::new(
             GroupNotificationAction::description()
                 .id("fixture-description".into())

@@ -1021,7 +1021,12 @@ pub fn app_icon_rgba(size: usize) -> Vec<u8> {
 
 fn render_mark(mark: &[u8], size: usize) -> Option<Vec<u8>> {
     let side = size.max(1) as u32;
-    let tree = resvg::usvg::Tree::from_data(mark, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(
+        mark,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side)?;
     let scale = side as f32 / tree.size().width();
     resvg::render(

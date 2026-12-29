@@ -89,21 +89,26 @@ impl Worker {
                     Ok(subgroups) => {
                         let mut mapped: Vec<crate::model::CommunitySubgroup> = subgroups
                             .into_iter()
-                            .map(|sg| crate::model::CommunitySubgroup {
-                                id: sg.id.to_string(),
-                                name: if sg.subject.trim().is_empty() {
-                                    if sg.is_default_sub_group {
-                                        "Announcements".to_owned()
+                            .map(|sg| {
+                                let is_default = sg.is_default_sub_group();
+                                let is_general_chat = sg.is_general_chat();
+                                let is_hidden_group = sg.is_hidden_group();
+                                crate::model::CommunitySubgroup {
+                                    id: sg.id.to_string(),
+                                    name: if sg.subject.trim().is_empty() {
+                                        if is_default {
+                                            "Announcements".to_owned()
+                                        } else {
+                                            sg.id.user.to_string()
+                                        }
                                     } else {
-                                        sg.id.user.to_string()
-                                    }
-                                } else {
-                                    sg.subject
-                                },
-                                participant_count: sg.participant_count,
-                                is_default_sub_group: sg.is_default_sub_group,
-                                is_general_chat: sg.is_general_chat,
-                                is_hidden_group: sg.is_hidden_group,
+                                        sg.subject
+                                    },
+                                    participant_count: sg.participant_count,
+                                    is_default_sub_group: is_default,
+                                    is_general_chat,
+                                    is_hidden_group,
+                                }
                             })
                             .collect();
                         mapped.sort_by(|a, b| {

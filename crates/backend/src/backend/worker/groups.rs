@@ -453,7 +453,7 @@ impl Worker {
         tokio::spawn(async move {
             let removed = jpeg.is_none();
             let result = match jpeg {
-                Some(jpeg) => client.groups().set_profile_picture(jid, jpeg).await,
+                Some(jpeg) => client.groups().set_profile_picture(jid, jpeg.into()).await,
                 None => client.groups().remove_profile_picture(jid).await,
             }
             .map(|_| ())

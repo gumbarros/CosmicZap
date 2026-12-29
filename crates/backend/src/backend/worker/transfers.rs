@@ -196,11 +196,15 @@ pub(super) async fn request_reupload(
         .any(|code| error.contains(code));
     let target = whatsapp_rust::MessageId::new(id)
         .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, participant, is_from_me));
-    let (true, Ok(target), Ok(media_key)) = (expired, target, <&[u8; 32]>::try_from(media_key))
+    let (true, Ok(target), Ok(media_key)) = (expired, target, <[u8; 32]>::try_from(media_key))
     else {
         return Err(error);
     };
-    let request = MediaReuploadRequest { target, media_key };
+    let media_key = whatsapp_rust::download::MediaKey::from_bytes(media_key);
+    let request = MediaReuploadRequest {
+        target,
+        media_key: &media_key,
+    };
     match client.media_reupload().request(&request).await {
         Ok(MediaRetryResult::Success { direct_path, .. }) => Ok(direct_path),
         Ok(_) => Err("No longer available on WhatsApp's servers".to_owned()),
