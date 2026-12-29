@@ -82,10 +82,12 @@ fn queued_forwards_recheck_destination_authority_before_starting() {
         match unavailable {
             "locked" => worker.archive.set_locked(PEER, true).unwrap(),
             "left" => worker.archive.set_left(PEER, true).unwrap(),
-            "read-only" => worker
-                .archive
-                .set_group_info(PEER, None, &[], true)
-                .unwrap(),
+            "read-only" => {
+                worker
+                    .archive
+                    .set_group_info(PEER, None, &[], true)
+                    .unwrap();
+            }
             _ => worker.privacy.ready = false,
         }
         assert!(

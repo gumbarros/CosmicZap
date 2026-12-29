@@ -497,8 +497,11 @@ impl Worker {
                     .subject_generation
                     .entry(chat.clone())
                     .or_default() += 1;
-                let _ = self.archive.rename_chat(&chat, &name);
+                let renamed_in_community = self.archive.rename_chat(&chat, &name).unwrap_or(false);
                 self.emit_chat(&chat);
+                if renamed_in_community {
+                    self.emit_communities();
+                }
             }
             (Ok(()), GroupEdit::Description(description)) => {
                 // Metadata asked for before now may still hold the old text.

@@ -679,3 +679,82 @@ async fn superseded_group_metadata_failures_cannot_reset_the_new_request() {
         assert_eq!(worker.group_info.retry.len(), 1);
     }
 }
+/// A renamed community, or a renamed group of one, tells the window at
+/// once: the community has no chat of its own whose update would.
+#[tokio::test]
+async fn a_rename_reaches_the_communities_page() {
+    let (mut worker, events, _inbox, _wa) = worker();
+    worker.archive.ensure_chat("sub@g.us", "Old group").unwrap();
+    worker
+        .archive
+        .save_communities(&[(
+            crate::model::CommunityInfo {
+                id: "comm@g.us".into(),
+                name: "Old community".into(),
+                description: None,
+                participant_count: None,
+                subgroups: vec![crate::model::CommunitySubgroup {
+                    id: "sub@g.us".into(),
+                    name: "Old group".into(),
+                    participant_count: None,
+                    is_default_sub_group: false,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                }],
+            },
+            true,
+        )])
+        .unwrap();
+    let metadata = |chat: &str, name: &str| Command::GroupInfo {
+        chat: chat.into(),
+        name: Some(name.into()),
+        description: String::new(),
+        description_generation: 0,
+        request_generation: 0,
+        participants: vec![PEER.into(), ME.into()],
+        read_only: false,
+        ephemeral_expiration: None,
+        ephemeral_setting_timestamp: None,
+        leave_generation: 0,
+        info_locked: false,
+        admin: false,
+        subject_generation: 0,
+        settings: Default::default(),
+        settings_generation: 0,
+    };
+    let shown = || {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Communities(list) => {
+                    Some((list[0].name.clone(), list[0].subgroups[0].name.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    worker
+        .handle_command(metadata("comm@g.us", "New community"))
+        .await;
+    assert_eq!(shown(), [("New community".into(), "Old group".into())]);
+    worker
+        .handle_command(metadata("sub@g.us", "Renamed on the phone"))
+        .await;
+    assert_eq!(
+        shown(),
+        [("New community".into(), "Renamed on the phone".into())]
+    );
+    worker
+        .handle_command(metadata("sub@g.us", "Renamed on the phone"))
+        .await;
+    assert_eq!(shown(), [], "the same subject again is no news");
+    worker
+        .handle_command(Command::GroupEdited {
+            chat: "sub@g.us".into(),
+            edit: GroupEdit::Name("Renamed here".into()),
+            session: 0,
+            result: Ok(()),
+        })
+        .await;
+    assert_eq!(shown(), [("New community".into(), "Renamed here".into())]);
+}

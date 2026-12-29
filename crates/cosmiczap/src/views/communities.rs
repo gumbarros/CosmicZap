@@ -18,6 +18,18 @@ fn chat<'a>(model: &'a Model, id: &str) -> Option<&'a Chat> {
     model.app.chat(id).filter(|chat| !chat.locked && !chat.left)
 }
 
+/// A joined chat can have a newer subject than the community snapshot.
+fn subgroup_title(model: &Model, group: &CommunitySubgroup) -> String {
+    if group.is_default_sub_group {
+        return model.tr("Announcements");
+    }
+    chat(model, &group.id)
+        .filter(|chat| {
+            !chat.name.trim().is_empty() && (chat.group_subject_known || chat.name != "Group")
+        })
+        .map_or_else(|| group.name.clone(), |chat| chat.name.clone())
+}
+
 fn visible(model: &Model, group: &CommunitySubgroup) -> bool {
     !model.app.chat(&group.id).is_some_and(|chat| chat.locked)
         && (!group.is_hidden_group || chat(model, &group.id).is_some())
@@ -131,11 +143,7 @@ pub(super) fn switcher<'a>(model: &'a Model, community: &CommunityInfo) -> Eleme
                 .iter()
                 .filter(|group| visible(model, group))
                 .map(|group| {
-                    let title = if group.is_default_sub_group {
-                        model.tr("Announcements")
-                    } else {
-                        group.name.clone()
-                    };
+                    let title = subgroup_title(model, group);
                     let label = match chat(model, &group.id) {
                         None => format!("{title} ({})", model.tr("Join")),
                         Some(chat) if chat.unread > 0 => format!("{title} · {}", chat.unread),
@@ -195,7 +203,7 @@ fn results(model: &Model) -> Element<'_> {
             && !app.name_matches(&community.name, &needle)
             && !groups
                 .iter()
-                .any(|group| app.name_matches(&group.name, &needle))
+                .any(|group| app.name_matches(&subgroup_title(model, group), &needle))
         {
             continue;
         }
@@ -228,7 +236,8 @@ fn results(model: &Model) -> Element<'_> {
             .iter()
             .filter_map(|group| {
                 (!group.is_default_sub_group
-                    && (needle.is_empty() || app.name_matches(&group.name, &needle)))
+                    && (needle.is_empty()
+                        || app.name_matches(&subgroup_title(model, group), &needle)))
                 .then(|| chat(model, &group.id).map(|chat| (*group, chat.last_activity)))
                 .flatten()
             })
@@ -280,11 +289,7 @@ fn subgroup<'a>(
     group: &'a CommunitySubgroup,
 ) -> Element<'a> {
     let chat = chat(model, &group.id);
-    let title = if group.is_default_sub_group {
-        model.tr("Announcements")
-    } else {
-        group.name.clone()
-    };
+    let title = subgroup_title(model, group);
     let picture = if group.is_default_sub_group {
         look::symbol("bullhorn-symbolic", 32)
     } else {
