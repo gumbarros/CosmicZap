@@ -29,6 +29,7 @@ phonenumber.workspace = true
 log.workspace = true
 skrifa.workspace = true
 image.workspace = true
+futures-util.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 jiff.workspace = true

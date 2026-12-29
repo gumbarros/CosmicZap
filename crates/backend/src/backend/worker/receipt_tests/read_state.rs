@@ -94,7 +94,7 @@ async fn phone_marks(worker: &mut Worker, read: bool) {
     let event = wa_events::MarkChatAsReadUpdate::builder()
         .jid(PEER.parse().unwrap())
         .timestamp(whatsapp_rust::wacore::time::now_utc())
-        .from_full_sync(false)
+        .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
         .action(Box::new({
             let mut proto = wa::sync_action_value::MarkChatAsReadAction::default();
             proto.read = Some(read);
@@ -446,7 +446,7 @@ async fn phone_read_updates_cover_their_range_even_before_history_arrives() {
     let event = wa_events::MarkChatAsReadUpdate::builder()
         .jid(PEER.parse().unwrap())
         .timestamp(whatsapp_rust::wacore::time::now_utc())
-        .from_full_sync(false)
+        .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
         .action(Box::new({
             let mut proto = wa::sync_action_value::MarkChatAsReadAction::default();
             proto.read = Some(true);

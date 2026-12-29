@@ -52,7 +52,7 @@ impl Worker {
         let commands = self.commands.clone();
         let locale = self.locale;
         tokio::spawn(async move {
-            match client.profile().set_profile_picture(bytes).await {
+            match client.profile().set_profile_picture(bytes.into()).await {
                 Ok(_) => {
                     let _ = commands.send(Command::ProfileSaved {
                         session,

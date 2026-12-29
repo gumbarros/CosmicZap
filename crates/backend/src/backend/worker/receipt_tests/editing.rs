@@ -516,7 +516,7 @@ fn sealed_edit(target: &str, author: &str, secret: &[u8], text: &str) -> wa::Mes
     };
     let (payload, iv) = encrypt_message_edit(
         &inner,
-        secret,
+        &whatsapp_rust::MessageSecret::try_from(secret).unwrap(),
         &MessageEditContext {
             original_msg_id: target,
             original_sender_jid: author,

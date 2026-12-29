@@ -540,11 +540,11 @@ pub fn agent() -> ureq::Agent {
     agent
 }
 
-/// Makes ring the process's rustls provider, which reqwest's clients need
+/// Makes AWS-LC the process's rustls provider, which reqwest's clients need
 /// before one is built: reqwest is built without a provider of its own. A
 /// provider installed earlier stays.
 pub fn https_ready() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// The proxy for update checks: Settings, then the environment's.

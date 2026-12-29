@@ -594,6 +594,7 @@ impl Worker {
                 return None;
             }
             let (creator, secret) = self.archive.poll_key(&chat, &id).ok()??;
+            let secret = whatsapp_rust::MessageSecret::try_from(secret).ok()?;
             let creator = Self::jid_of(&creator)?;
             let names: Vec<_> = choices
                 .iter()
@@ -760,6 +761,7 @@ impl Worker {
                     return None;
                 };
                 let (creator, secret) = self.archive.poll_key(&vote.chat, &vote.poll).ok()??;
+                let secret = whatsapp_rust::MessageSecret::try_from(secret).ok()?;
                 let creator = Self::jid_of(&creator)?;
                 let voter = Self::jid_of(&vote.sender)?;
                 let update =
@@ -1079,6 +1081,7 @@ mod tests {
                         } else {
                             "Pasta"
                         })
+                        .as_slice()
                         .to_vec(),
                     ];
                     proto
@@ -1140,7 +1143,9 @@ mod tests {
         assert!(raw.poll_creation_message_v3.is_set());
         assert_eq!(classify(&raw), Some(content()));
         let options = vec!["Pizza".into(), " Pizza ".into()];
-        let hash = whatsapp_rust::wacore::poll::compute_option_hash(" Pizza ").to_vec();
+        let hash = whatsapp_rust::wacore::poll::compute_option_hash(" Pizza ")
+            .as_slice()
+            .to_vec();
         assert_eq!(choices_for(&options, &[hash]), Some(vec![1]));
         assert_eq!(choices_for(&options, &[]), Some(vec![]));
         assert_eq!(choices_for(&options, &[vec![0; 32]]), None);
@@ -1165,9 +1170,17 @@ mod tests {
         let creator = "100@s.whatsapp.net";
         let voter = "200@s.whatsapp.net";
         let key = [7; 32];
-        let hashes = vec![whatsapp_rust::wacore::poll::compute_option_hash("Pasta").to_vec()];
+        let hashes = vec![
+            whatsapp_rust::wacore::poll::compute_option_hash("Pasta")
+                .as_slice()
+                .to_vec(),
+        ];
         let (payload, iv) = whatsapp_rust::wacore::poll::encrypt_poll_vote_with_secret(
-            &hashes, &key, "poll", creator, voter,
+            &hashes,
+            &key.into(),
+            "poll",
+            creator,
+            voter,
         )
         .unwrap();
         let update = {
@@ -1248,8 +1261,11 @@ mod tests {
             });
             proto.vote = MessageField::some({
                 let mut proto = wa::message::PollVoteMessage::default();
-                proto.selected_options =
-                    vec![whatsapp_rust::wacore::poll::compute_option_hash("Pizza").to_vec()];
+                proto.selected_options = vec![
+                    whatsapp_rust::wacore::poll::compute_option_hash("Pizza")
+                        .as_slice()
+                        .to_vec(),
+                ];
                 proto
             });
             proto.sender_timestamp_ms = Some(5);

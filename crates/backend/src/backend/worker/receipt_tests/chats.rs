@@ -77,7 +77,7 @@ async fn a_synced_mute_does_not_file_a_channel_we_do_not_have() {
         let mute = wa_events::MuteUpdate::builder()
             .jid(channel.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::now_utc())
-            .from_full_sync(true)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::MuteAction::default();
                 proto.muted = Some(true);
@@ -102,7 +102,7 @@ async fn mute_and_pin_sync_before_history_survive_replays_and_unsetting() {
         let mute = wa_events::MuteUpdate::builder()
             .jid(PEER.parse().unwrap())
             .timestamp(time)
-            .from_full_sync(true)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::MuteAction::default();
                 proto.muted = Some(enabled);
@@ -113,7 +113,7 @@ async fn mute_and_pin_sync_before_history_survive_replays_and_unsetting() {
         let pin = wa_events::PinUpdate::builder()
             .jid(PEER.parse().unwrap())
             .timestamp(time)
-            .from_full_sync(true)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::PinAction::default();
                 proto.pinned = Some(enabled);
@@ -153,7 +153,7 @@ async fn lock_sync_survives_stale_history_replay() {
     let lock = wa_events::LockChatUpdate::builder()
         .jid(PEER.parse().unwrap())
         .timestamp(time)
-        .from_full_sync(true)
+        .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
         .action(Box::new({
             let mut proto = wa::sync_action_value::LockChatAction::default();
             proto.locked = Some(true);

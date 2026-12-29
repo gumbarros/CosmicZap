@@ -440,7 +440,13 @@ impl Worker {
                     .map_err(|error| error.to_string())?;
                 let sent = client
                     .status()
-                    .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
+                    .send_image(
+                        upload,
+                        thumbnail.into(),
+                        caption.as_deref(),
+                        &recipients,
+                        options,
+                    )
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok::<_, String>((sent, width, height))

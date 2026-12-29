@@ -1037,9 +1037,10 @@ impl Worker {
                         .map(|row| row.participants)
                         .unwrap_or(participants)
                 };
-                let _ =
-                    self.archive
-                        .set_group_info(&chat, name.as_deref(), &participants, read_only);
+                let renamed_in_community = self
+                    .archive
+                    .set_group_info(&chat, name.as_deref(), &participants, read_only)
+                    .unwrap_or(false);
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
                     let _ = self.archive.set_group_settings(&chat, &settings);
@@ -1077,6 +1078,9 @@ impl Worker {
                     );
                 }
                 self.emit_chat(&chat);
+                if renamed_in_community {
+                    self.emit_communities();
+                }
             }
         }
     }

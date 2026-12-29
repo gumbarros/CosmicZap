@@ -18,18 +18,18 @@ clap = { version = "4.5", features = ["derive"] }
 log.workspace = true
 jiff.workspace = true
 tokio = { version = "1", features = ["sync", "time", "rt"] }
-futures-util = "0.3"
+futures-util.workspace = true
 unicode-script = "0.5"
 url = "2"
 mime = { git = "https://github.com/pop-os/window_clipboard.git", tag = "sctk-0.20" }
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic"
-rev = "ea55b48486"
+rev = "a5384bcb2d12"
 default-features = false
 features = ["winit", "tokio", "a11y", "wayland", "x11", "multi-window", "dbus-config", "wgpu", "xdg-portal", "animated-image", "qr_code", "about", "advanced-shaping"]
 
 # The accessibility tree type of the same checkout, which it does not re-export.
 [dependencies.iced_accessibility]
 git = "https://github.com/pop-os/libcosmic"
-rev = "ea55b48486"
+rev = "a5384bcb2d12"

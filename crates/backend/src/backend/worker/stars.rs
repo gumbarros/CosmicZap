@@ -151,7 +151,7 @@ impl Worker {
         // retires that request.
         match self
             .archive
-            .set_star(&chat, &id, starred, at, update.from_full_sync)
+            .set_star(&chat, &id, starred, at, update.sync_origin.is_full_sync())
         {
             Ok(true) => {
                 self.next_star_generation(&chat, &id);

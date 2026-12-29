@@ -192,14 +192,21 @@ pub const PINNED_CHATS: usize = 3;
 /// WhatsApp Plus raises the limit to twenty.
 pub const PLUS_PINNED_CHATS: usize = 20;
 
-/// Seven days: fallback pin length when a synced pin carries no duration.
-const PIN_SECS: i64 = crate::model::PinDuration::Days7.secs();
+/// When a pin made at `at` ends. WhatsApp writes "Always" as a duration of
+/// zero, so that one never does; only a pin without a duration falls back.
+fn pin_expiry(at: i64, duration: Option<u32>) -> i64 {
+    match duration {
+        Some(0) => i64::MAX,
+        Some(secs) => at.saturating_add(i64::from(secs)),
+        None => crate::model::PinDuration::Days7.expires_at(at),
+    }
+}
 
 fn wire_pin_duration(duration: crate::model::PinDuration) -> PinDuration {
     match duration {
         crate::model::PinDuration::Hours24 => PinDuration::Hours24,
         crate::model::PinDuration::Days7 => PinDuration::Days7,
-        crate::model::PinDuration::Days30 => PinDuration::Days30,
+        crate::model::PinDuration::Always => PinDuration::Always,
     }
 }
 /// Says in the log whether WhatsApp lets this device start calls, and group
@@ -444,6 +451,12 @@ pub async fn run(
                             break;
                         }
                         Some(Command::Shutdown) | None => return,
+                        // There is nothing to clear the chats with, and the
+                        // lock screen waits to hear so.
+                        Some(Command::Unlink) => {
+                            let _ = events.send(Event::UnlinkRefused);
+                            waker.wake();
+                        }
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
                         Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,
@@ -546,6 +559,7 @@ pub async fn run(
             && archive
                 .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete")
                 .is_ok());
+    let favorite_chats = favorite_chats::FavoriteChats::at_start(&archive);
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         locale,
@@ -654,7 +668,7 @@ pub async fn run(
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
-        favorite_chats: Default::default(),
+        favorite_chats,
         poll_decrypting: 0,
         poll_history: Default::default(),
         poll_sending: HashSet::new(),

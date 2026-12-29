@@ -419,14 +419,17 @@ pub fn shows_sender_pictures(chat: &Chat) -> bool {
 }
 
 /// Whether the top of the transcript may offer the reader a link to ask the
-/// phone: with Fetch older history off nothing asks on its own, and an empty
+/// phone: automatic fetching may be off or the last request went unanswered. An empty
 /// or short chat has nothing to scroll (#842).
 fn phone_history_link_wanted(
     history_prefetch: bool,
     connected: bool,
     conversation: &Conversation,
 ) -> bool {
-    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+    (!history_prefetch || conversation.phone_quiet)
+        && connected
+        && !conversation.fetching_phone
+        && !conversation.phone_exhausted
 }
 
 /// Whether the link is drawn this frame: wanted, and not waiting out the
@@ -710,7 +713,7 @@ pub fn pin_duration_label(
     match duration {
         PinDuration::Hours24 => crate::i18n::gettext(locale, "24 hours"),
         PinDuration::Days7 => crate::i18n::gettext(locale, "7 days"),
-        PinDuration::Days30 => crate::i18n::gettext(locale, "30 days"),
+        PinDuration::Always => crate::i18n::gettext(locale, "Always"),
     }
 }
 
@@ -2098,6 +2101,9 @@ END:VCARD"
             !phone_history_link_offered(true, true, &conversation),
             "the prefetch asks by itself"
         );
+        conversation.phone_quiet = true;
+        assert!(phone_history_link_offered(true, true, &conversation));
+        conversation.phone_quiet = false;
         assert!(
             !phone_history_link_offered(false, false, &conversation),
             "a disconnected phone is not asked"

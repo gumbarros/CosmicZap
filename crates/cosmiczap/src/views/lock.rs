@@ -12,7 +12,7 @@ const PASSWORD: &str = "app-lock-password";
 pub fn view(model: &Model) -> Element<'_> {
     let lock = &model.app.app_lock;
     let body = match lock.forgetting {
-        Forgetting::No => password(model),
+        Forgetting::No | Forgetting::Refused => password(model),
         Forgetting::Confirming => widget::column::with_children(vec![
             widget::text::heading(model.tr("Unlink this computer?")).into(),
             widget::text::body(model.tr("Without the password, the only way back in is to unlink. This removes the device from WhatsApp, deletes the chats stored here, and turns the app lock off. You can link again with a new code.")).into(),
@@ -57,6 +57,10 @@ fn password(model: &Model) -> Element<'_> {
             model.tr("Enter your password to unlock."),
         ))
         .push(input)
+        .push_maybe(
+            (lock.forgetting == Forgetting::Refused)
+                .then(|| widget::text::body(model.app.unlink_refused().into_owned())),
+        )
         .push_maybe(status.map(widget::text::body))
         .push(if lock.checking() {
             super::login::busy(model.tr("Unlock"))
@@ -75,7 +79,10 @@ fn password(model: &Model) -> Element<'_> {
 
 pub(super) fn settle(model: &mut Model) -> Task {
     let lock = &model.app.app_lock;
-    if !lock.is_locked() || lock.forgetting != Forgetting::No || lock.checking() {
+    if !lock.is_locked()
+        || !matches!(lock.forgetting, Forgetting::No | Forgetting::Refused)
+        || lock.checking()
+    {
         model.values.remove(PASSWORD);
         return Task::none();
     }

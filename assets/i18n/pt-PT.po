@@ -1440,11 +1440,6 @@ msgstr "Reagir com qualquer emoji"
 msgid "Pin message"
 msgstr "Fixar mensagem"
 
-#: src/ui/conversation.rs:8234
-#, fuzzy
-msgid "30 days"
-msgstr "90 dias"
-
 #: src/ui/conversation.rs:8246 src/ui/conversation.rs:8595
 msgid "Reply privately"
 msgstr "Responder em privado"
@@ -3818,10 +3813,17 @@ msgstr "Fixada durante 7 dias"
 msgid "Pinned for 7 days"
 msgstr "Fixada durante 7 dias"
 
-#: src/app.rs:5135
-#, fuzzy
-msgid "Pinned for 30 days"
-msgstr "Fixada durante 7 dias"
+#: crates/core/src/app.rs
+msgid "Pinned until someone unpins it"
+msgstr "Fixada até alguém a desafixar"
+
+#: crates/core/src/app.rs
+msgid "CosmicZap could not delete the stored chats. The app stays locked. Restart CosmicZap and try unlinking again."
+msgstr "O CosmicZap não conseguiu eliminar as conversas guardadas. A aplicação continua bloqueada. Reinicie o CosmicZap e tente desvincular novamente."
+
+#: crates/core/src/app.rs
+msgid "CosmicZap cannot open the message archive. Unlock or restore your keyring, restart CosmicZap and try unlinking again."
+msgstr "O CosmicZap não conseguiu abrir o arquivo de mensagens. Desbloqueie ou restaure o porta-chaves, reinicie o CosmicZap e tente desvincular novamente."
 
 #: src/app.rs:5137
 msgid "Pin removed"

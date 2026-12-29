@@ -242,8 +242,10 @@ impl Worker {
         self.picker.retried.clear();
         self.picker.arrivals = 0;
         self.stop_bot().await;
+        let mut kept = false;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
+            kept = true;
         }
         let _ = self
             .archive
@@ -326,6 +328,7 @@ impl Worker {
         self.privacy.warned = false;
         self.privacy.recovering = false;
         self.privacy.retry = Instant::now();
+        self.emit(Event::ChatsKept(kept));
         self.set_status(LinkStatus::LoggedOut);
         // Recreate the store so the next connection starts linking.
         self.start_bot().await;

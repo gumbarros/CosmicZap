@@ -340,11 +340,8 @@ mod tests {
         let connections = runtime.block_on(async {
             let serve = |name: &'static str, fake: Fake| async move {
                 zbus::connection::Builder::session()
-                    .unwrap()
                     .name(name)
-                    .unwrap()
                     .serve_at("/org/mpris/MediaPlayer2", fake)
-                    .unwrap()
                     .build()
                     .await
                     .unwrap()

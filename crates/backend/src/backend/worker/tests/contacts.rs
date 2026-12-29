@@ -212,7 +212,7 @@ fn a_contact_update_keeps_its_whole_first_name() {
                 proto.first_name = Some(first.into());
                 proto
             }))
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .build()
     };
     worker.on_contact_update(&update("My Dih", "My Dih"));
@@ -255,7 +255,7 @@ fn the_contact_replay_brings_first_names_saved_before_they_were_kept() {
                 proto.first_name = Some("Mary Ann".into());
                 proto
             }))
-            .from_full_sync(true)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
             .build(),
     );
     let stored = worker.archive.contact(ID).expect("reads").expect("stored");

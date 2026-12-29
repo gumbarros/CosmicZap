@@ -198,7 +198,7 @@ pub(super) async fn prepare_voice(
             .with_mimetype(mime.clone())
             .with_duration_seconds(seconds)
             .with_ptt(true)
-            .with_waveform(waveform.clone());
+            .with_waveform(waveform.clone().into());
         options.context_info = context;
         options
     });
@@ -316,7 +316,7 @@ pub(super) async fn prepare_photo(
     let upload = upload_media(client, bytes.clone(), MediaType::Image, uploading).await?;
     let mime = mime.to_owned();
     let mut options = ImageOptions::default().with_mimetype(mime.clone());
-    options.jpeg_thumbnail = thumbnail.clone();
+    options.jpeg_thumbnail = thumbnail.clone().map(Into::into);
     let mut message = image_message(upload, options);
     if let Some(image) = message.image_message.as_option_mut() {
         image.width = Some(width);
@@ -383,7 +383,7 @@ pub(super) async fn prepare_media(
             let mut options = VideoOptions::default()
                 .with_mimetype(mime_owned.clone())
                 .with_gif_playback(gif);
-            options.jpeg_thumbnail = thumbnail.clone();
+            options.jpeg_thumbnail = thumbnail.clone().map(Into::into);
             options.duration_seconds = seconds;
             options
         });

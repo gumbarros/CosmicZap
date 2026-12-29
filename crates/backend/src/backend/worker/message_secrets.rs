@@ -13,7 +13,12 @@ pub(super) struct Resolver {
 
 #[whatsapp_rust::async_trait]
 impl OriginalMessageResolver for Resolver {
-    async fn resolve_msg_secret(&self, chat: &str, sender: &str, id: &str) -> Option<[u8; 32]> {
+    async fn resolve_msg_secret(
+        &self,
+        chat: &str,
+        sender: &str,
+        id: &str,
+    ) -> Option<whatsapp_rust::MessageSecret> {
         self.resolve_msg_secret_with_metadata(chat, sender, id)
             .await
             .map(|found| found.secret)
@@ -240,7 +245,7 @@ mod tests {
         let found = worker
             .resolve_message_secret(worker.account_session, chat, &row.sender, "parent")
             .unwrap();
-        assert_eq!(found.secret, [7; 32]);
+        assert_eq!(found.secret.as_bytes(), &[7; 32]);
         assert_eq!(found.message_ts, Some(100));
         assert!(
             worker

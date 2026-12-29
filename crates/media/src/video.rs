@@ -314,7 +314,6 @@ struct AacTrack {
     next: u32,
     count: u32,
     decoder: symphonia::default::codecs::AacDecoder,
-    buffer: Option<symphonia::core::audio::SampleBuffer<f32>>,
     /// The decoded packet being played, interleaved, and how far it got.
     pending: Vec<f32>,
     at: usize,
@@ -327,7 +326,9 @@ struct AacTrack {
 
 impl AacTrack {
     fn open(path: &Path, from: Duration) -> Result<Self, String> {
-        use symphonia::core::codecs::{CODEC_TYPE_AAC, CodecParameters, Decoder, DecoderOptions};
+        use symphonia::core::codecs::audio::{
+            AudioCodecParameters, AudioDecoderOptions, well_known::CODEC_ID_AAC,
+        };
 
         let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
         let size = file.metadata().map_err(|error| error.to_string())?.len();
@@ -371,14 +372,16 @@ impl AacTrack {
             .sample_freq_index()
             .map_err(|error| error.to_string())?
             .freq();
-        let mut params = CodecParameters::new();
+        let mut params = AudioCodecParameters::new();
         params
-            .for_codec(CODEC_TYPE_AAC)
+            .for_codec(CODEC_ID_AAC)
             .with_sample_rate(rate)
             .with_extra_data(specific.to_be_bytes().into());
-        let decoder =
-            symphonia::default::codecs::AacDecoder::try_new(&params, &DecoderOptions::default())
-                .map_err(|error| error.to_string())?;
+        let decoder = symphonia::default::codecs::AacDecoder::try_new(
+            &params,
+            &AudioDecoderOptions::default(),
+        )
+        .map_err(|error| error.to_string())?;
         let timeline = Timeline::of(track);
         // A packet's sound overlaps the one before it, so decoding starts a
         // packet early and drops what comes before `from`.
@@ -397,7 +400,6 @@ impl AacTrack {
             mp4,
             next: first,
             decoder,
-            buffer: None,
             pending: Vec::new(),
             at: 0,
             skip: 0,
@@ -416,7 +418,7 @@ impl AacTrack {
     /// Decodes the next packet into `pending`, skipping packets that do not
     /// decode. False once the track is over.
     fn refill(&mut self) -> bool {
-        use symphonia::core::codecs::Decoder;
+        use symphonia::core::{codecs::audio::AudioDecoder, packet::PacketRef, units};
 
         while self.next <= self.count {
             let sample = match self.mp4.read_sample(self.track, self.next) {
@@ -428,13 +430,13 @@ impl AacTrack {
                 }
             };
             self.next += 1;
-            let packet = symphonia::core::formats::Packet::new_from_slice(
+            let packet = PacketRef::new(
                 self.track,
-                sample.start_time,
-                u64::from(sample.duration),
+                units::Timestamp::new(sample.start_time.cast_signed()),
+                units::Duration::new(u64::from(sample.duration)),
                 &sample.bytes,
             );
-            let decoded = match self.decoder.decode(&packet) {
+            let decoded = match self.decoder.decode_ref(&packet) {
                 Ok(decoded) => decoded,
                 Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
                 Err(error) => {
@@ -442,17 +444,9 @@ impl AacTrack {
                     return false;
                 }
             };
-            let channels = u16::try_from(decoded.spec().channels.count()).unwrap_or(0);
+            let channels = u16::try_from(decoded.num_planes()).unwrap_or(0);
             self.channels = rodio::ChannelCount::new(channels).unwrap_or(rodio::ChannelCount::MIN);
-            let buffer = self.buffer.get_or_insert_with(|| {
-                symphonia::core::audio::SampleBuffer::new(
-                    decoded.capacity() as u64,
-                    *decoded.spec(),
-                )
-            });
-            buffer.copy_interleaved_ref(decoded);
-            self.pending.clear();
-            self.pending.extend_from_slice(buffer.samples());
+            decoded.copy_to_vec_interleaved(&mut self.pending);
             self.at = 0;
             if !self.pending.is_empty() {
                 return true;

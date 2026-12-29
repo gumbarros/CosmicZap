@@ -74,8 +74,12 @@ fn rasterize() -> Option<RgbaImage> {
     // The source uses currentColor. Render a white mask once, then use the
     // painter tint to adapt the line colour and opacity to the active theme.
     let source = String::from_utf8_lossy(DEFAULT_SVG).replace("currentColor", "#ffffff");
-    let tree =
-        resvg::usvg::Tree::from_data(source.as_bytes(), &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(
+        source.as_bytes(),
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .ok()?;
     let size = tree.size();
     let width = size.width().round() as u32;
     let height = size.height().round() as u32;

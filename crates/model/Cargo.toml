@@ -37,6 +37,7 @@ resvg.workspace = true
 fastframe-desktop.workspace = true
 fastframe-file.workspace = true
 notify.workspace = true
+tokio.workspace = true
 zbus.workspace = true
 libc.workspace = true
 

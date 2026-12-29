@@ -210,6 +210,7 @@ impl Worker {
                     .as_deref()
                     .and_then(message_secret_from_raw)
             })?;
+        let secret = whatsapp_rust::MessageSecret::try_from(secret).ok()?;
         let parent_jid = Self::jid_of(&parent.sender)?;
         let reactor_jid = Self::jid_of(reactor)?;
         let fallback_parent = self.alt_jid(&parent_jid);

@@ -172,6 +172,10 @@ pub struct Conversation {
     pub phone_misses: u32,
     /// Whether messages arrived after the latest phone request.
     pub phone_delivered: bool,
+    /// Whether the latest request brought nothing. A short chat would ask
+    /// again for as long as it is open, so from then on only the reader asks,
+    /// until the chat is opened again or the phone reconnects.
+    pub phone_quiet: bool,
     /// The height each row last took, keyed by message id, so the transcript
     /// can skip rows far from the viewport instead of laying them out.
     pub rows: HashMap<String, RowHeight>,
@@ -1908,11 +1912,23 @@ impl App {
     }
 
     /// Unread chats across every account, for the taskbar and the tray. A
-    /// muted account is left out, as a muted chat is.
+    /// muted account is left out beside one that notifies, as a muted chat
+    /// is. With notifications off everywhere the count is all that tells of a
+    /// message, so every account counts (#865). An account that is not linked
+    /// has nothing to notify of, so it does not decide.
     pub fn unread_chat_count_everywhere(&self) -> u32 {
+        let any_notifies = self.accounts.iter().enumerate().any(|(index, account)| {
+            let adding = self.adding_account && index == self.active && !account.is_linked();
+            // One whose archive did not open is linked all the same.
+            let unlinked = matches!(
+                account.link,
+                LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+            );
+            account.settings.notifications && !adding && !unlinked
+        });
         self.accounts
             .iter()
-            .filter(|account| account.settings.notifications)
+            .filter(|account| account.settings.notifications || !any_notifies)
             .map(Account::unread_chat_count)
             .fold(0, u32::saturating_add)
     }
@@ -2301,6 +2317,10 @@ impl App {
         }
         self.save_roster();
         self.report_presence();
+        // While its folder is still there, so may its chats be.
+        if matches!(dirs.state.try_exists(), Ok(false)) {
+            self.forget_app_lock_with_last();
+        }
         if let Some(error) = state_error.or(cache_error) {
             let message =
                 crate::i18n::gettext(self.locale, "Could not delete the removed account's files");
@@ -2727,7 +2747,8 @@ impl App {
         let Some(chat) = self.chat(chat_id) else {
             return;
         };
-        if !notification_eligible(chat, crate::util::now(), message.timestamp) {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !notification_eligible(chat, crate::util::now(), message.timestamp, for_us) {
             return;
         }
         if self.reading_chat(chat_id, self.window_focused) {
@@ -2812,7 +2833,8 @@ impl App {
             return;
         };
         let now = crate::util::now();
-        if !chat_notifiable(chat, now) || now - message.timestamp > max_age {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !chat_notifiable(chat, now, for_us) || now - message.timestamp > max_age {
             return;
         }
         if self.reading_chat(chat_id, window_focused) {
@@ -2821,7 +2843,6 @@ impl App {
         // A chat notifies once for a burst of messages, and a limited chat
         // once for ten minutes; opening it ends the wait. A mention of us or
         // a reply to us always notifies and leaves the wait alone.
-        let for_us = chat.is_group() && self.addresses_us(message);
         let quiet = if for_us {
             crate::notify::Quiet::Never
         } else if self
@@ -4644,8 +4665,8 @@ impl App {
                         Some(crate::model::PinDuration::Days7) => {
                             crate::i18n::gettext(self.locale, "Pinned for 7 days")
                         }
-                        Some(crate::model::PinDuration::Days30) => {
-                            crate::i18n::gettext(self.locale, "Pinned for 30 days")
+                        Some(crate::model::PinDuration::Always) => {
+                            crate::i18n::gettext(self.locale, "Pinned until someone unpins it")
                         }
                         None => crate::i18n::gettext(self.locale, "Pin removed"),
                     };
@@ -5415,6 +5436,7 @@ impl App {
                 conversation.phone_explicit = false;
                 conversation.phone_exhausted = !more;
                 conversation.phone_answered = Some(Instant::now());
+                conversation.phone_quiet = !conversation.phone_delivered;
                 if conversation.phone_delivered {
                     conversation.phone_misses = 0;
                 } else {
@@ -5834,6 +5856,22 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
+            Event::ChatsKept(kept) => {
+                self.chats_kept = kept;
+                if kept && self.app_lock.is_locked() {
+                    self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+                }
+                self.forget_app_lock_with_last();
+            }
+            Event::UnlinkRefused => {
+                // The lock screen waits for an unlink that does not come. It
+                // stays locked, and nothing but the lock is drawn over it.
+                if self.app_lock.is_locked() {
+                    self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+                } else {
+                    self.toast_error(self.unlink_refused());
+                }
+            }
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -6053,6 +6091,7 @@ impl App {
             LinkStatus::Connected => {
                 self.clear_connection_error();
                 for conversation in self.conversations.values_mut() {
+                    conversation.phone_quiet = false;
                     for message in &mut conversation.messages {
                         if let Content::Poll { state, .. } = &mut message.content {
                             state.refresh_needed = true;
@@ -6171,11 +6210,9 @@ impl App {
                     self.viewer_media_state.clear();
                 }
                 self.link = status;
-                // The password guarded chats that are gone now; a forgotten
-                // one is recovered exactly this way, once no number remains.
-                if !self.any_linked() {
-                    self.forget_app_lock();
-                }
+                self.emptied = true;
+                self.app_lock.forget_with_last = self.settings.app_lock_hash.is_some();
+                self.forget_app_lock_with_last();
                 self.toast_error(crate::i18n::gettext(
                     self.locale,
                     "This device was unlinked from your phone",
@@ -6185,7 +6222,11 @@ impl App {
             LinkStatus::Failed(message) => self.toast_error(message.clone()),
             _ => {}
         }
+        if matches!(status, LinkStatus::Connecting | LinkStatus::Connected) {
+            self.emptied = false;
+        }
         self.link = status;
+        self.forget_app_lock_with_last();
     }
 
     fn handle_chat_updated(&mut self, chat: Chat, live: bool) {
@@ -7214,7 +7255,7 @@ impl App {
         let Some(conversation) = account.conversations.get_mut(chat) else {
             return false;
         };
-        if conversation.phone_exhausted {
+        if conversation.phone_exhausted || (!explicit && conversation.phone_quiet) {
             return false;
         }
         if conversation.fetching_phone {
@@ -7534,6 +7575,9 @@ impl App {
             if let Some(conversation) = self.conversations.get_mut(&id) {
                 conversation.key_scroll = None;
             }
+        }
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.phone_quiet = false;
         }
         self.emoji_start = None;
         self.mention_start = None;
@@ -12542,6 +12586,8 @@ impl App {
                     return;
                 }
                 self.settings.app_lock_hash = Some(verifier);
+                // A logout from before it does not take this one along.
+                self.app_lock.forget_with_last = false;
                 self.app_lock.note_input();
                 self.save_settings();
                 self.toast(crate::i18n::gettext(self.locale, "App lock password saved"));
@@ -12557,9 +12603,41 @@ impl App {
         }
     }
 
+    pub fn unlink_refused(&self) -> std::borrow::Cow<'static, str> {
+        if self.accounts.iter().any(|account| account.chats_kept) {
+            return crate::i18n::gettext(
+                self.locale,
+                "CosmicZap could not delete the stored chats. The app stays locked. Restart CosmicZap and try unlinking again.",
+            );
+        }
+        crate::i18n::gettext(
+            self.locale,
+            "CosmicZap cannot open the message archive. Unlock or restore your keyring, restart CosmicZap and try unlinking again.",
+        )
+    }
+
+    /// The password guarded chats that are gone once no number remains; a
+    /// forgotten one is recovered exactly this way. An account that is still
+    /// starting, or whose archive does not open, may have its chats yet.
+    fn forget_app_lock_with_last(&mut self) {
+        if self.app_lock.forget_with_last
+            && !self.any_linked()
+            && self.accounts.iter().all(|account| {
+                let unlinked = matches!(
+                    account.link,
+                    LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+                );
+                !account.chats_kept && (account.emptied || unlinked)
+            })
+        {
+            self.forget_app_lock();
+        }
+    }
+
     /// Forgets the app lock password and lifts the lock: after unlinking,
     /// when nothing is left behind it.
     fn forget_app_lock(&mut self) {
+        self.app_lock.forget_with_last = false;
         self.app_lock.form = None;
         self.app_lock.deferred.clear();
         self.app_lock.release();
@@ -13866,12 +13944,15 @@ impl PendingMaximize {
     }
 }
 
-fn chat_notifiable(chat: &Chat, now: i64) -> bool {
-    !chat.archived && chat.unread > 0 && !chat.muted(now) && !chat.locked
+/// Whether a chat may notify of a message. One `for_us`, a mention of us or a
+/// reply to us in a group, notifies from a muted or archived group too, as on
+/// WhatsApp (#1564); a locked chat never does.
+fn chat_notifiable(chat: &Chat, now: i64, for_us: bool) -> bool {
+    chat.unread > 0 && !chat.locked && (for_us || !chat.archived && !chat.muted(now))
 }
 
-fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
-    chat_notifiable(chat, now) && now - message_at <= NOTIFY_MAX_AGE
+fn notification_eligible(chat: &Chat, now: i64, message_at: i64, for_us: bool) -> bool {
+    chat_notifiable(chat, now, for_us) && now - message_at <= NOTIFY_MAX_AGE
 }
 
 mod calls;
@@ -16863,8 +16944,47 @@ mod tests {
         app.accounts[1].settings.notifications = false;
         assert_eq!(app.unread_chat_count_everywhere(), 1);
         assert_eq!(app.unread_chat_count_elsewhere(), 0);
+        // With notifications off everywhere, the badge still counts (#865).
         app.accounts[0].settings.notifications = false;
-        assert_eq!(app.unread_chat_count_everywhere(), 0);
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        assert_eq!(app.unread_chat_count_elsewhere(), 0);
+
+        // An account being added starts with notifications on, but notifies
+        // of nothing until it is linked.
+        let adding = Account::detached(
+            &AppDirs::under(directory.path()),
+            AccountId::parse("3").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        assert!(adding.settings.notifications && !adding.is_linked());
+        app.accounts.push(adding);
+        app.active = 2;
+        app.adding_account = true;
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        app.accounts[2].link = LinkStatus::Connected;
+        assert_eq!(app.unread_chat_count_everywhere(), 0, "it notifies now");
+
+        // Linked but unreadable still counts as linked; unlinked does not.
+        app.active = 0;
+        app.adding_account = false;
+        for (link, unread) in [
+            (LinkStatus::Starting, 0),
+            (
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                },
+                3,
+            ),
+            (LinkStatus::Failed("no archive".into()), 0),
+            (LinkStatus::LoggedOut, 3),
+        ] {
+            app.accounts[2].link = link.clone();
+            assert_eq!(app.unread_chat_count_everywhere(), unread, "{link:?}");
+        }
     }
 
     /// The switcher's bell mutes one account without showing it: that
@@ -17738,6 +17858,67 @@ mod tests {
         assert_eq!(asked(), [true], "the reader's link still asks");
     }
 
+    /// A chat with a single message has nothing older, and a phone often
+    /// leaves the question unanswered: asking on its own once is enough, or
+    /// its spinner comes back for as long as the chat is open (#1581).
+    #[test]
+    fn a_silent_phone_is_asked_again_only_by_the_reader() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        app.link = LinkStatus::Connected;
+        app.account_mut().settings.history_prefetch = true;
+        let chat = "4915700000007@s.whatsapp.net";
+        app.chats
+            .push(Chat::new(chat.into(), "Note to self".into()));
+        app.open_chat(chat.into());
+        let conversation = app.conversations.get_mut(chat).unwrap();
+        conversation.merge(vec![message(chat, "only", 100)], false);
+        conversation.complete = true;
+        let mut asked = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::FetchOlder { explicit, .. } => Some(explicit),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let unanswered = |app: &mut App| {
+            let chat = chat.into();
+            let (more, silent) = (true, false);
+            let answer = Event::OlderFetched { chat, more, silent };
+            events.send(answer).unwrap();
+            app.handle_events();
+            let conversation = app.conversations.get_mut("4915700000007@s.whatsapp.net");
+            let conversation = conversation.unwrap();
+            conversation.complete = true;
+            conversation.phone_answered = None;
+        };
+
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "a short chat asks on its own");
+        unanswered(&mut app);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false; 0], "and only once");
+        app.fetch_older(chat, true);
+        assert_eq!(asked(), [true], "the reader still can");
+        unanswered(&mut app);
+
+        app.open_chat(chat.into());
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "opening the chat again asks again");
+        unanswered(&mut app);
+        app.handle_link(LinkStatus::Connected, true);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "and so does a new connection");
+
+        // A phone that does send messages is asked for the ones before them.
+        app.conversations.get_mut(chat).unwrap().phone_delivered = true;
+        unanswered(&mut app);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false]);
+    }
+
     /// The reader's scroll is spent by the request it sends: when the phone's
     /// cooldown repaints the link, a stale intent must not ask again (#842).
     #[test]
@@ -18106,11 +18287,31 @@ mod tests {
             chat.unread = 1;
 
             chat.archived = true;
-            assert!(!notification_eligible(&chat, now, now), "{id} archived");
+            assert!(
+                !notification_eligible(&chat, now, now, false),
+                "{id} archived"
+            );
 
             chat.archived = false;
-            assert!(notification_eligible(&chat, now, now), "{id} unarchived");
+            assert!(
+                notification_eligible(&chat, now, now, false),
+                "{id} unarchived"
+            );
         }
+    }
+
+    #[test]
+    fn a_message_for_us_notifies_from_a_muted_or_archived_group() {
+        let now = crate::util::now();
+        let mut chat = Chat::new("2@g.us".into(), "Fixture".into());
+        chat.unread = 1;
+        chat.muted_until = Some(i64::MAX);
+        assert!(!notification_eligible(&chat, now, now, false));
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.archived = true;
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.locked = true;
+        assert!(!notification_eligible(&chat, now, now, true));
     }
 
     /// A chat whose album holds `count` pictures.
@@ -21252,8 +21453,8 @@ mod tests {
             ),
             (Some(crate::model::PinDuration::Days7), "Pinned for 7 days"),
             (
-                Some(crate::model::PinDuration::Days30),
-                "Pinned for 30 days",
+                Some(crate::model::PinDuration::Always),
+                "Pinned until someone unpins it",
             ),
             (None, "Pin removed"),
         ] {
@@ -29977,6 +30178,176 @@ mod app_lock_tests {
     }
 
     #[test]
+    fn another_accounts_logout_keeps_the_lock_over_one_that_refused() {
+        let ctx = Host::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.link = LinkStatus::Failed("archive".into());
+        app.chats.clear();
+        let (mut second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        second.link = LinkStatus::Connected;
+        app.accounts.push(second);
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::UnlinkRefused, true);
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(Event::Link(LinkStatus::LoggedOut), false);
+        assert!(app.app_lock.is_locked());
+        assert!(app.settings.app_lock_hash.is_some());
+    }
+
+    /// WhatsApp may not start again for a number that was unlinked. Its chats
+    /// are gone all the same.
+    #[test]
+    fn an_unlinked_account_that_cannot_start_again_does_not_keep_the_lock() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (mut second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        second.link = LinkStatus::Connected;
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.handle_link(LinkStatus::Failed("device store".into()), true);
+        assert!(app.app_lock.is_locked(), "the other one has its chats");
+        app.active = 1;
+        app.handle_link(LinkStatus::LoggedOut, false);
+        assert!(!app.app_lock.is_locked());
+        assert_eq!(app.settings.app_lock_hash, None);
+        // Linked again, it can have chats that its archive does not show.
+        for linked in [LinkStatus::Connecting, LinkStatus::Connected] {
+            app.emptied = true;
+            app.handle_link(linked, false);
+            assert!(!app.emptied);
+        }
+    }
+
+    /// They would be there without the password as CosmicZap starts again.
+    #[test]
+    fn chats_that_could_not_be_deleted_keep_the_lock() {
+        let ctx = Host::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.link = LinkStatus::Connected;
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::ChatsKept(true), true);
+        app.handle_link(LinkStatus::LoggedOut, true);
+        assert!(app.app_lock.is_locked());
+        assert_eq!(
+            app.app_lock.forgetting,
+            crate::app_lock::Forgetting::Refused
+        );
+        app.apply_backend_event(Event::ChatsKept(false), true);
+        assert!(!app.app_lock.is_locked());
+        assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn unlocking_does_not_keep_a_password_that_goes_with_the_last_account() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.app_lock.unlocked(true);
+        assert!(app.settings.app_lock_hash.is_some());
+        app.finish_removed(1);
+        assert_eq!(app.accounts.len(), 1);
+        assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn a_removed_account_whose_folder_stays_does_not_end_the_lock() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        // A file in its place cannot be deleted as a folder.
+        std::fs::remove_dir_all(&second.dirs.state).unwrap();
+        std::fs::write(&second.dirs.state, b"stays").unwrap();
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.finish_removed(1);
+        assert_eq!(app.accounts.len(), 1);
+        assert!(app.settings.app_lock_hash.is_some());
+    }
+
+    #[test]
+    fn a_password_set_after_a_logout_is_not_forgotten_with_it() {
+        for had_one in [false, true] {
+            let ctx = Host::default();
+            let mut app = app_with(settings(had_one.then_some(PASSWORD)));
+            app.app_lock.release();
+            let (second, _events) = Account::detached(
+                &app.dirs,
+                AccountId::parse("2").unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            app.accounts.push(second);
+            app.link = LinkStatus::Connected;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            app.app_lock.form = Some(Form::new(FormMode::Set));
+            app.app_lock_outcome(crate::app_lock::Outcome::Set("another".into()));
+            app.apply_actions(&ctx);
+            app.active = 1;
+            app.handle_link(
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                },
+                false,
+            );
+            assert_eq!(app.settings.app_lock_hash.as_deref(), Some("another"));
+        }
+    }
+
+    /// Its archive may take longer to open than another number to unlink.
+    #[test]
+    fn a_logout_keeps_the_lock_until_a_starting_account_has_opened() {
+        let unlinked = || LinkStatus::Unlinked {
+            qr: None,
+            pair_code: None,
+            pairing_phone: None,
+        };
+        for (status, locked) in [(LinkStatus::Connected, true), (unlinked(), false)] {
+            let mut app = app_with(settings(Some(PASSWORD)));
+            let (second, _events) = Account::detached(
+                &app.dirs,
+                AccountId::parse("2").unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            app.accounts.push(second);
+            app.link = LinkStatus::Connecting;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            assert!(app.app_lock.is_locked());
+            app.active = 1;
+            app.handle_link(status, false);
+            assert_eq!(app.app_lock.is_locked(), locked);
+            assert_eq!(app.settings.app_lock_hash.is_some(), locked);
+        }
+    }
+
+    #[test]
     fn incoming_message_waits_for_read_sync_before_notifying() {
         let mut app = unlocked_app();
         let message = incoming(&mut app);
@@ -30052,6 +30423,69 @@ mod app_lock_tests {
         );
         app.flush_pending_notifications(after + READ_SYNC_GRACE + Duration::from_secs(1));
         assert!(app.notifications.shown.is_empty());
+    }
+
+    /// A mention of us and a reply to us get all the way to a notification
+    /// from a muted or archived group; other messages there, and anything in
+    /// a locked one, stay quiet (#1564).
+    #[test]
+    fn a_muted_or_archived_group_notifies_only_of_messages_for_us() {
+        const GROUP: &str = "2@g.us";
+        const ME: &str = "15550009999@s.whatsapp.net";
+        let shown = |change: fn(&mut Chat), message: fn(&mut Message)| {
+            let mut app = unlocked_app();
+            app.me = Some(ME.into());
+            let mut incoming = Message {
+                chat: GROUP.into(),
+                ..incoming(&mut app)
+            };
+            message(&mut incoming);
+            let mut group = Chat::new(GROUP.into(), "Engineers".into());
+            group.unread = 1;
+            change(&mut group);
+            app.chats.push(group);
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: GROUP.into(),
+                    message: Box::new(incoming),
+                    notify: true,
+                },
+                true,
+            );
+            app.flush_pending_notifications(
+                Instant::now() + READ_SYNC_GRACE + Duration::from_secs(1),
+            );
+            app.notifications.shown.len()
+        };
+        let plain: fn(&mut Message) = |_| {};
+        let mention: fn(&mut Message) = |message| {
+            message.mentions = vec![crate::model::MentionRef {
+                user: "15550009999".into(),
+                id: ME.into(),
+            }];
+        };
+        let reply: fn(&mut Message) = |message| {
+            message.quoted = Some(crate::model::Quoted {
+                chat: None,
+                id: "ours".into(),
+                sender: ME.into(),
+                sender_name: None,
+                summary: "Is it ready?".into(),
+                labelled: Some(false),
+                mentions: Vec::new(),
+            });
+        };
+        let muted: fn(&mut Chat) = |chat| chat.muted_until = Some(i64::MAX);
+        let archived: fn(&mut Chat) = |chat| chat.archived = true;
+        let locked: fn(&mut Chat) = |chat| chat.locked = true;
+        for quiet in [muted, archived] {
+            assert_eq!(shown(quiet, plain), 0);
+            assert_eq!(shown(quiet, mention), 1);
+            assert_eq!(shown(quiet, reply), 1);
+        }
+        for message in [plain, mention, reply] {
+            assert_eq!(shown(locked, message), 0);
+        }
     }
 
     #[test]

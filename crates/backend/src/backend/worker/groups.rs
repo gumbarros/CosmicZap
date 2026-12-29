@@ -453,7 +453,7 @@ impl Worker {
         tokio::spawn(async move {
             let removed = jpeg.is_none();
             let result = match jpeg {
-                Some(jpeg) => client.groups().set_profile_picture(jid, jpeg).await,
+                Some(jpeg) => client.groups().set_profile_picture(jid, jpeg.into()).await,
                 None => client.groups().remove_profile_picture(jid).await,
             }
             .map(|_| ())
@@ -497,8 +497,11 @@ impl Worker {
                     .subject_generation
                     .entry(chat.clone())
                     .or_default() += 1;
-                let _ = self.archive.rename_chat(&chat, &name);
+                let renamed_in_community = self.archive.rename_chat(&chat, &name).unwrap_or(false);
                 self.emit_chat(&chat);
+                if renamed_in_community {
+                    self.emit_communities();
+                }
             }
             (Ok(()), GroupEdit::Description(description)) => {
                 // Metadata asked for before now may still hold the old text.

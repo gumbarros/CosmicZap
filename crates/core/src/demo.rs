@@ -2824,6 +2824,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     app.app_lock.unlocked(false);
                 }
             }
+            "app-lock-refused" => {
+                app_lock_sample(app);
+                app.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+            }
             "app-lock-forgot" => {
                 app_lock_sample(app);
                 app.app_lock.forgetting = crate::app_lock::Forgetting::Confirming;

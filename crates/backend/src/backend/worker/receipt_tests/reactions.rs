@@ -220,7 +220,7 @@ fn live_encrypted_custom_reaction_from_another_sender_is_stored() {
     let (payload, iv) = whatsapp_rust::wacore::reaction::encrypt_reaction_with_secret(
         "🏆",
         1_700_000_000_123,
-        &secret,
+        &secret.into(),
         "photo",
         PEER,
         reactor,
@@ -361,7 +361,7 @@ fn an_encrypted_reaction_waits_for_the_secret_of_its_message() {
     let (payload, iv) = whatsapp_rust::wacore::reaction::encrypt_reaction_with_secret(
         "🏆",
         1_700_000_000_123,
-        &secret,
+        &secret.into(),
         "photo",
         PEER,
         reactor,

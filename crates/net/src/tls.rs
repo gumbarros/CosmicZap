@@ -128,7 +128,7 @@ pub fn connector() -> Result<Connector, anyhow::Error> {
     };
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(certs.iter().cloned());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
