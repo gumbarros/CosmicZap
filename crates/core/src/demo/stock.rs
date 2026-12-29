@@ -110,7 +110,7 @@ macro_rules! avatar {
 const AVATARS: [(&str, &[u8]); 14] = [
     avatar!("15550001111@s.whatsapp.net", "astronaut.jpg"), // ourselves
     avatar!("393331234567@s.whatsapp.net", "ada.jpg"),
-    avatar!("441632960123@s.whatsapp.net", "grace.jpg"),
+    avatar!("441632960123@s.whatsapp.net", "squidward.jpg"),
     avatar!("4915112345678@s.whatsapp.net", "katherine.jpg"),
     avatar!("14155550199@s.whatsapp.net", "walter.jpg"), // Walter White
     avatar!("12025550137@s.whatsapp.net", "dorothy.jpg"),
@@ -120,7 +120,7 @@ const AVATARS: [(&str, &[u8]); 14] = [
     avatar!("972501234567@s.whatsapp.net", "cat.jpg"),  // Yael
     avatar!("120363012345678901@g.us", "berlin.jpg"),   // Rust Berlin
     avatar!("120363098765432109@g.us", "bread.jpg"),    // Family
-    avatar!("120363011122233344@g.us", "bar.jpg"),      // Section 8 Berlin
+    avatar!("120363011122233344@g.us", "morocco.jpg"),  // Morroco Trip
     avatar!("120363055566677788@newsletter", "crab.jpg"), // Rust Weekly
 ];
 

@@ -109,7 +109,7 @@ const SAMPLES: &[Sample] = &[
     },
     Sample {
         id: "441632960123@s.whatsapp.net",
-        name: "Grace Hopper",
+        name: "Squidward",
         minutes_ago: 90,
         unread: 0,
         pinned: false,
@@ -117,9 +117,10 @@ const SAMPLES: &[Sample] = &[
         archived: false,
         locked: false,
         lines: &[
-            (true, "Found the bug. It was a moth."),
-            (false, "Literally?"),
-            (true, "Literally. Taped it into the logbook."),
+            (true, "How did your clarinet recital go?"),
+            (false, "I got a standing ovation."),
+            (true, "Really?"),
+            (false, "They were already standing to leave."),
         ],
     },
     Sample {
@@ -164,7 +165,7 @@ const SAMPLES: &[Sample] = &[
     },
     Sample {
         id: "120363011122233344@g.us",
-        name: "Section 8 Berlin",
+        name: "Morroco Trip",
         minutes_ago: 60 * 5,
         unread: 0,
         pinned: false,
@@ -174,11 +175,11 @@ const SAMPLES: &[Sample] = &[
         lines: &[
             (
                 false,
-                "*ARTIST CARE Timetable*\n\n20:00 – 21:00 @491701111111 (no pronouns)\n21:00 – 23:00 Melissa (she/they)\n23:00 – 07:00 @491703333333 (she/her)",
+                "*Morocco itinerary* 🇲🇦\n\nFriday – Meet @491701111111 at the riad in Marrakech\nSaturday – Drive through the Atlas Mountains\nSunday – Sunset camel ride in Merzouga",
             ),
             (
                 false,
-                "We'd really appreciate if you could take 3 minutes to check out our *vision & values*. It helps set the tone for a smooth and healthy collaboration 💜\nsection8berlin.com\n\nIn the next days we will drop some more information🔥\n* Guestlist\n* Dresscode\n* Coatcheck",
+                "@491703333333 booked the desert camp! Bring a sweater for the night 🐪",
             ),
         ],
     },
@@ -530,7 +531,7 @@ pub fn populate(app: &mut App) {
         chat.favorite = matches!(sample.name, "Ada Lovelace" | "Walter White");
         chat.favorite_position = u32::from(sample.name == "Ada Lovelace");
         // One chat carries the empty dot, so the sample shows both marks.
-        chat.marked_unread = sample.name == "Grace Hopper";
+        chat.marked_unread = sample.name == "Squidward";
         chat.pinned = sample.pinned;
         chat.pinned_at = if sample.pinned {
             (now - sample.minutes_ago * 60) * 1000
@@ -581,14 +582,14 @@ pub fn populate(app: &mut App) {
                 .map(|(id, _)| (*id).to_owned())
                 .chain(std::iter::once(ME.to_owned()))
                 .collect();
-            chat.read_only = sample.name == "Section 8 Berlin";
+            chat.read_only = sample.name == "Morroco Trip";
             // Rust Berlin lets every member edit its info, Family is locked
-            // but we are an admin, and Section 8 Berlin is locked for us.
+            // but we are an admin, and Morroco Trip is locked for us.
             chat.info_locked = Some(sample.name != "Rust Berlin");
             chat.admin = sample.name == "Family";
             // Family is ours to run, with Mira as a second admin; Rust Berlin
-            // lets its members add people and share its link; Section 8
-            // Berlin is Tom's announcement group.
+            // lets its members add people and share its link; Morroco Trip
+            // is Tom's announcement group.
             chat.group_settings = Some(match sample.name {
                 "Family" => crate::model::GroupSettings {
                     approval: true,
@@ -1830,7 +1831,7 @@ fn poll_sample(app: &mut App, voted: bool, results: bool) {
                     },
                     crate::model::PollVoter {
                         id: SAMPLES[2].id.into(),
-                        name: "Grace Hopper".into(),
+                        name: "Squidward".into(),
                         from_me: false,
                         timestamp: now - 90,
                         choices: vec![0],
@@ -2003,10 +2004,13 @@ fn statuses_sample(app: &mut App) {
             false,
         ),
         status(
-            "status-grace",
+            "status-squidward",
             2,
             12,
-            picture(Some(dusk), Some("Sunset over the harbour")),
+            picture(
+                Some(dusk),
+                Some("Finally, a quiet evening in Bikini Bottom."),
+            ),
             false,
         ),
         failed,
@@ -4042,7 +4046,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         work.me_name = Some("Carmine (Studio)".into());
                         work.link = crate::backend::LinkStatus::Connected;
                         for (id, name, unread) in [
-                            ("15550003333@s.whatsapp.net", "Grace", 2),
+                            ("15550003333@s.whatsapp.net", "Squidward", 2),
                             ("120363000000000099@g.us", "Studio team", 5),
                         ] {
                             let mut chat = Chat::new(id.into(), name.into());
@@ -5293,7 +5297,7 @@ fn call_entries(now: i64) -> Vec<Message> {
         ),
         call(
             SAMPLES[2].id,
-            "grace",
+            "squidward",
             true,
             300,
             false,
@@ -5483,7 +5487,7 @@ pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
 }
 
 /// A call in the Rust Berlin group, started by Jonas: Mira, Tom and Ada are
-/// on it, and Grace was asked and has not joined.
+/// on it, and Squidward was asked and has not joined.
 pub fn group_call_sample(app: &mut App, incoming: bool, video: bool) {
     call_sample(app, incoming, video);
     let roster = [
