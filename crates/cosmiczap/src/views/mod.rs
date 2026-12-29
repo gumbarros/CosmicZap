@@ -155,7 +155,9 @@ fn body(model: &Model) -> Element<'_> {
         } else {
             Length::Fixed(app.settings.sidebar_width.clamp(240.0, 480.0))
         };
-        row = row.push(widget::container(list).width(width).height(Length::Fill));
+        row = row
+            .push(look::edge())
+            .push(widget::container(list).width(width).height(Length::Fill));
     }
     if !narrow {
         row = row.push(look::edge());

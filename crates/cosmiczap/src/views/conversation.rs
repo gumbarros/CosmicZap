@@ -680,7 +680,7 @@ fn pane_width(model: &Model) -> f32 {
     } else {
         0.0
     };
-    (model.size.width - 72.0 - list_width(model) - side).max(280.0)
+    (model.size.width - super::rail::RAIL_WIDTH - 16.0 - list_width(model) - side).max(280.0)
 }
 
 fn chip<'a>(text: String) -> Element<'a> {
